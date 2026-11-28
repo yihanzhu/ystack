@@ -44,6 +44,9 @@ Step 9 is still open, below.
 
 - Run the pass with the kit on a second codebase.
 - Done when the kit did not need to change to fit it.
+- First run: the kit needed two changes, for the target's own change route
+  (#867) and for writers that commit without a PR (#868). The pass on the next
+  codebase is the re-test.
 
 ## Not planned
 
