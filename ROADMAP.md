@@ -38,6 +38,8 @@ or a few small PRs. Each PR has one concern.
 - First run: the kit needed two changes, for the target's own change route
   (#867) and for writers that commit without a PR (#868). The pass on the next
   codebase is the re-test.
+- Second run: the kit needed four more changes (#871, #872, #873, #874). The
+  pass on the next codebase is the re-test.
 
 ## Not planned
 
