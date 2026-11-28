@@ -13,9 +13,9 @@ or a few small PRs. Each PR has one concern.
 6. Move the kit from ymemory: rules and skills (#846, #847).
 7. Rewire installation: `kit/install.sh` for Claude Code and Codex (#846).
 8. Write down the layer pass: `kit/skills/ystack-layer-pass` (#849).
-
-Step 9 is still open, below.
-
+9. Site merge gate: closed without a gate. The owner does not buy GitHub Pro, so
+   the site's private repository cannot enforce a rule set. The owner merges every
+   site PR, and the site's PR 290 closes unmerged.
 10. ystack's own layer pass: checks and written rules for this repo (#851 to #865).
 
 ## ystack merges
@@ -28,17 +28,8 @@ Step 9 is still open, below.
 
 - Confirm that every machine with the kit ran `kit/install.sh` after #846. Then
   the removal of the parked yshifu command can leave `kit/install.sh` and its tests.
-
-## 9. Site merge gate
-
-- Before any codebase lets a kind merge without the owner, decide P2: a separate
-  agent identity on GitHub, a machine user or an App, so that GitHub can tell an
-  agent's merge from the owner's. The owner deferred this from step 10.
-- When the site's repository can enforce a ruleset, apply it and merge the site's
-  PR 290. Then the site's merge kinds go live.
-- Until P2, text that agents write on GitHub shows as the owner's account.
-- Agents keep the current admin-capable `gh` token until ystack development is
-  finished.
+- After step 11, decide whether agents move to a GitHub token without
+  Administration write. Until then they keep the current admin-capable `gh` token.
 
 ## 11. A second codebase
 
@@ -54,3 +45,6 @@ Step 9 is still open, below.
 - Portability, sandbox and execution-environment proofs.
 - Autonomous writes, deploy and rollback, and target packaging.
 - Automating the pass before step 11.
+- A separate agent identity on GitHub (P2), while no codebase lets a kind merge
+  without the owner. Until then, text that agents write on GitHub shows as the
+  owner's account.
