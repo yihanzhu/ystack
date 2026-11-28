@@ -81,6 +81,8 @@ A gate that exists only in writing never lets a PR merge without the owner.
 
 An unattended writer, such as a scheduled job, can commit straight to the default branch with no PR. Such a writer merges without the owner, so treat it as a kind. Name the paths it may change. Name the guard and the independent check that its changes pass before they land. Name how the owner sees what it did. Where any of these is missing, that is a finding for the owner.
 
+Release tags and releases reach users with no PR too. Check how a release reaches users: who or what can create a tag or a release, what that starts, and what it publishes. A release is always the owner's. Where an agent or a job can release without the owner's OK, that is a finding for the owner.
+
 ### Always the owner
 
 - Changes the owner judges by looking: design, copy, new pages, posts.
@@ -88,6 +90,7 @@ An unattended writer, such as a scheduled job, can commit straight to the defaul
 - Privacy, identity and security settings.
 - New dependencies, major versions, and CI action versions.
 - Deleted content.
+- Release tags and releases.
 - Requests for more test runs or more permissions that no check or written rule answers.
 
 ### How an agent reads the gate
