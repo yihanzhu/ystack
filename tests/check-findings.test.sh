@@ -379,6 +379,54 @@ chmod +x "$scratch/warnbin/git"
 expect_path() { local out got; out=$(PATH="$scratch/warnbin:$PATH" "$tool" "$f" --target "$repo" --base "$head3" 2>&1); got=$?; if [ "$got" = 0 ]; then pass "git stderr noise does not block a clean target"; else fail "git stderr noise does not block a clean target: $out"; fi; }
 expect_path
 
+# A part that holds only an HTML comment is empty. A block quote is not content.
+for name in Now Gap Fix Layer Cost Recommendation; do
+  finding D1 "$name=<!-- pending -->" > "$f"
+  expect "comment-only part $name is empty" 1 "D1: empty part $name" "$f"
+  finding D1 "$name=<!-- a --> <!-- b -->" > "$f"
+  expect "two comments in part $name are empty" 1 "D1: empty part $name" "$f"
+  finding D1 "$name=" | sed "s/^- \*\*$name\*\*:.*/&\n> Separate quotation/" > "$f"
+  expect "block quote after empty part $name is no content" 1 "D1: empty part $name" "$f"
+done
+finding D1 "Owner decision=<!-- pending -->" > "$f"
+expect "comment-only Owner decision is empty" 1 "D1: empty part Owner decision" "$f"
+finding D1 "Fix=real <!-- note --> text" > "$f"
+expect "a comment beside text leaves the part filled" 0 "" "$f"
+{ echo "### D1: t"; echo "- **Now**: n"; echo "- **Gap**: g"; echo "- **Fix**: <!-- start"; echo "  still comment -->"; echo "- **Layer**: l"; echo "- **Cost**: small"; echo "- **Recommendation**: do"; } > "$f"
+expect "a comment over two lines makes the part empty" 1 "D1: empty part Fix" "$f"
+{ echo "### D1: t"; echo "- **Now**: n"; echo "- **Gap**: g"; echo "- **Fix**: f"; echo "> quote"; echo "- **Layer**: l"; echo "- **Cost**: small"; echo "- **Recommendation**: do"; } > "$f"
+expect "a block quote after a filled part leaves it filled" 0 "" "$f"
+
+# A file with problems names them. It is no parser failure.
+finding D1 "Fix=-" > "$f"
+out=$("$tool" "$f" 2>&1)
+if printf '%s' "$out" | grep -q 'missing part Fix' && ! printf '%s' "$out" | grep -q 'parser failed'; then
+  pass "a problem is not reported as a parser failure"
+else
+  fail "a problem is not reported as a parser failure: $out"
+fi
+
+# A temp file may be denied. The check must then fail, never print ok.
+printf '# No findings\n' > "$f"
+for sh in /bin/bash bash; do
+  command -v "$sh" > /dev/null || continue
+  out=$(TMPDIR="$scratch/no-such-directory" "$sh" "$tool" "$f" 2>&1); got=$?
+  if [ "$got" = 1 ] && printf '%s' "$out" | grep -q 'no findings' && ! printf '%s' "$out" | grep -q 'check-findings: ok'; then
+    pass "no temp file: no findings fails under $sh"
+  else
+    fail "no temp file: no findings fails under $sh (exit $got): $out"
+  fi
+  finding D1 > "$f"
+  out=$(TMPDIR="$scratch/no-such-directory" "$sh" "$tool" "$f" 2>&1); got=$?
+  if [ "$got" = 0 ]; then pass "no temp file: a good file still passes under $sh"; else fail "no temp file: a good file still passes under $sh (exit $got): $out"; fi
+  printf '# No findings\n' > "$f"
+done
+if grep -n '<<' "$tool" | grep -v "cat << 'USAGE'" | grep -q .; then
+  fail "the check path has a here-string or here-document"
+else
+  pass "the check path has no here-string or here-document"
+fi
+
 # The template in SKILL.md must pass the check when copied as it is.
 awk '/^```text$/ {on=1; next} /^```$/ {if (on) exit} on' "$root/kit/skills/ystack-layer-pass/SKILL.md" > "$f"
 expect "the SKILL.md template passes the check" 0 "" "$f"

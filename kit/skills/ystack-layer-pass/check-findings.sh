@@ -33,8 +33,9 @@ start at the left margin:
   - **Recommendation**: do, do later or do not, then an optional reason.
   - **Owner decision**: optional; needed when no check can decide.
 
-A part may continue on the lines below it, up to the next blank line or the
-next list item at the left margin. Text inside a fenced code block (``` or
+A part may continue on the lines below it, up to the next blank line, block
+quote or list item at the left margin. HTML comments are not content: a part
+that holds only a comment is empty. Text inside a fenced code block (``` or
 ~~~) is not Markdown structure: the check skips it, so a finding inside a
 fence does not count.
 
@@ -88,14 +89,25 @@ fi
 problems=0
 problem() { echo "check-findings: $1" >&2; problems=$((problems + 1)); }
 
-# The awk program prints one problem on each line of stdout.
-# LC_ALL=C makes the dash alternatives match bytes.
-found=$(LC_ALL=C awk '
+# The awk program prints each problem on stderr and exits 1 if it found any.
+# It needs no temp file: a here-string or here-document would need one, and a
+# sandbox can deny it. LC_ALL=C makes the dash alternatives match bytes.
+LC_ALL=C awk '
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
-function fail(msg) { print msg }
+function fail(msg) { print "check-findings: " msg > "/dev/stderr"; nprob++ }
+# Removes each closed HTML comment. A part that holds only comments is empty.
+function nocomment(s,   a, e) {
+  while ((a = index(s, "<!--")) > 0) {
+    e = index(substr(s, a + 4), "-->")
+    if (e == 0) break
+    s = substr(s, 1, a - 1) " " substr(s, a + 4 + e + 2)
+  }
+  return s
+}
 function flush(   i, n, v) {
   if (!active) return
-    for (i = 1; i <= 6; i++) {
+  for (n in val) val[n] = nocomment(val[n])
+  for (i = 1; i <= 6; i++) {
     n = req[i]
     if (!(n in seen)) fail(label ": missing part " n)
     else if (trim(val[n]) == "") fail(label ": empty part " n)
@@ -187,24 +199,23 @@ BEGIN {
     next
   }
   if (curpart == "") next
-  # A thematic break or another list item ends the part. It is not a continuation.
-  if (line ~ /^ ? ? ?([-*_][ \t]*)([-*_][ \t]*)([-*_][ \t]*)+$/ || line ~ /^([-*+]|[0-9]+[.)])([ \t]|$)/) { curpart = ""; next }
+  # A thematic break, a block quote or another list item ends the part. It is
+  # not a continuation.
+  if (line ~ /^ ? ? ?>/ || line ~ /^ ? ? ?([-*_][ \t]*)([-*_][ \t]*)([-*_][ \t]*)+$/ || line ~ /^([-*+]|[0-9]+[.)])([ \t]|$)/) { curpart = ""; next }
   val[curpart] = val[curpart] " " line
 }
 END {
   flush()
   if (count == 0) fail("no findings; a finding starts with a line \"### ID: title\"")
+  exit (nprob > 0 ? 1 : 0)
 }
-' < "$file")
+' < "$file"
 awk_status=$?
-if [ "$awk_status" -ne 0 ]; then
+# Status 1 means problems, and awk named them. Any other status is a failure.
+if [ "$awk_status" -eq 1 ]; then
+  problems=$((problems + 1))
+elif [ "$awk_status" -ne 0 ]; then
   problem "the parser failed (exit $awk_status); the file is not checked"
-fi
-if [ -n "$found" ]; then
-  # A here-string runs the loop in this shell, so the count survives.
-  while IFS= read -r line; do
-    problem "$line"
-  done <<< "$found"
 fi
 
 if [ "$have_target" = true ]; then
