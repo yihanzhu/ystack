@@ -55,6 +55,36 @@ jobs:
           fi
           exit "$status"
 
+  # Checks the PR text against the PR's files. Like the guard, it runs no code
+  # from the PR: the check comes from the base commit. The checks job does not
+  # wait for it, so tests run while the PR text is still missing parts.
+  pr-body:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: PR text
+        run: |
+          set -uo pipefail
+          base=$(jq -r .pull_request.base.sha "$GITHUB_EVENT_PATH") || exit 2
+          head=$(jq -r .pull_request.head.sha "$GITHUB_EVENT_PATH") || exit 2
+          git cat-file -e "$base^{commit}" || exit 2
+          # A base commit from before this check has none to run.
+          if ! git cat-file -e "$base:scripts/check-pr.sh" 2> /dev/null; then
+            echo "The base commit has no PR text check."
+            exit 0
+          fi
+          check=$RUNNER_TEMP/check-pr.sh
+          git show "$base:scripts/check-pr.sh" > "$check" || exit 2
+          chmod +x "$check"
+          jq -r '.pull_request.title, "", (.pull_request.body // "")' "$GITHUB_EVENT_PATH" \
+            > "$RUNNER_TEMP/pr-text.txt" || exit 2
+          "$check" "$base" "$head" "$RUNNER_TEMP/pr-text.txt"
+
   # Runs code from the PR, and prints source lines, only after the guard passed.
   checks:
     needs: guard
@@ -101,20 +131,25 @@ jobs:
           fi
 
   # The main ruleset requires this job by its name, `ci`. A skipped job would
-  # count as passing, so this one always runs and checks both results.
+  # count as passing, so this one always runs and checks every result.
   ci:
-    needs: [guard, checks]
+    needs: [guard, pr-body, checks]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Gate
         env:
           GUARD: ${{ needs.guard.result }}
+          PR_BODY: ${{ needs.pr-body.result }}
           CHECKS: ${{ needs.checks.result }}
           LINUX: ${{ needs.checks.outputs.linux }}
           MACOS: ${{ needs.checks.outputs.macos }}
         run: |
           echo "guard: $GUARD"
+          echo "pr-body: $PR_BODY"
           echo "checks: $CHECKS (linux: ${LINUX:-none}, macos: ${MACOS:-none})"
-          [ "$GUARD" = success ] && [ "$CHECKS" = success ] &&
+          # pr-body runs only for a PR, so a push to main skips it.
+          { [ "$PR_BODY" = success ] ||
+            { [ "$GITHUB_EVENT_NAME" = push ] && [ "$PR_BODY" = skipped ]; }; } &&
+            [ "$GUARD" = success ] && [ "$CHECKS" = success ] &&
             [ "$LINUX" = success ] && [ "$MACOS" = success ]
