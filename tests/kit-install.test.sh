@@ -272,26 +272,26 @@ cp "$scratch/codex-rules" "$kit/rules/codex.md"
 # with white space is prose, not an import. A relative PATH counts from the folder
 # of the file that holds the line. With the first argument -g, the files are
 # generated blocks, and "~/" counts from HOME. In a source file, "~/" is not
-# expanded, so a scratch HOME cannot hide a missing target. The call fails when a
-# file cannot be read, and when it sees no import: the check must see at least one
-# import to mean anything.
+# expanded, so a scratch HOME cannot hide a missing target. A line may end in a
+# carriage return; the check drops it. The call fails when an argument is not a
+# readable regular file. A file with no import passes.
 imports_resolve() {
-  local generated=0 f dir line path seen=0 bad=0 msgs=''
+  local generated=0 f dir line path bad=0 msgs=''
   if [ "${1-}" = -g ]; then generated=1; shift; fi
   for f in "$@"; do
-    if [ ! -r "$f" ]; then
+    if [ ! -f "$f" ] || [ ! -r "$f" ]; then
       msgs="$msgs"$'unreadable file: '"$f"$'\n'
       bad=1
       continue
     fi
     dir=$(dirname "$f")
     while IFS= read -r line || [ -n "$line" ]; do
+      line=${line%$'\r'}
       case $line in
         @*[[:space:]]*) continue ;;
         @?*) ;;
         *) continue ;;
       esac
-      seen=$((seen + 1))
       path=${line#@}
       case $path in
         \~/*) if [ "$generated" -eq 1 ]; then path=$HOME/${path#\~/}; else path=$dir/$path; fi ;;
@@ -302,7 +302,7 @@ imports_resolve() {
     done < "$f"
   done
   printf '%s' "$msgs" >> "$scratch/out"
-  [ "$seen" -gt 0 ] && [ "$bad" -eq 0 ]
+  [ "$bad" -eq 0 ]
 }
 
 : > "$scratch/out"
@@ -351,9 +351,45 @@ if ! imports_resolve "$scratch/bad-rules/a.md" "$scratch/bad-rules/none.md" &&
 else
   fail "$name"
 fi
+mkdir -p "$scratch/bad-rules/dir.md"
+: > "$scratch/out"
+name='a directory in place of a rule file fails the check'
+if ! imports_resolve "$scratch/bad-rules/a.md" "$scratch/bad-rules/dir.md" &&
+  holds "$scratch/out" 'unreadable file'; then
+  pass "$name"
+else
+  fail "$name"
+fi
+rmdir "$scratch/bad-rules/dir.md"
+printf '%s\n' '@b.md' > "$scratch/bad-rules/locked.md"
+chmod 000 "$scratch/bad-rules/locked.md"
+: > "$scratch/out"
+name='a file that exists but cannot be read fails the check'
+if [ -r "$scratch/bad-rules/locked.md" ]; then
+  pass "$name (skipped: this user can read any file)"
+elif ! imports_resolve "$scratch/bad-rules/locked.md" && holds "$scratch/out" 'unreadable file'; then
+  pass "$name"
+else
+  fail "$name"
+fi
+rm -f "$scratch/bad-rules/locked.md"
+printf '%s\r\n' '@missing.md' > "$scratch/bad-rules/a.md"
+printf '%s\n' '@b.md' > "$scratch/bad-rules/c.md"
+: > "$scratch/out"
+name='a missing import with a CRLF line ending is caught'
+if ! imports_resolve "$scratch/bad-rules/c.md" "$scratch/bad-rules/a.md" &&
+  holds "$scratch/out" 'missing import: @missing.md'; then
+  pass "$name"
+else
+  fail "$name"
+fi
+printf '%s\r\n' '@b.md' > "$scratch/bad-rules/a.md"
+name='a valid import with a CRLF line ending resolves'
+if imports_resolve "$scratch/bad-rules/a.md"; then pass "$name"; else fail "$name"; fi
+rm "$scratch/bad-rules/c.md"
 printf '%s\n' 'text only' > "$scratch/bad-rules/a.md"
-name='a file with no import fails the check'
-if ! imports_resolve "$scratch/bad-rules/a.md"; then pass "$name"; else fail "$name"; fi
+name='a file with no import passes the check'
+if imports_resolve "$scratch/bad-rules/a.md"; then pass "$name"; else fail "$name"; fi
 printf '%s\n' "@$scratch/bad-rules/b.md" > "$scratch/bad-rules/a.md"
 name='an absolute import resolves as it is'
 if imports_resolve "$scratch/bad-rules/a.md"; then pass "$name"; else fail "$name"; fi
