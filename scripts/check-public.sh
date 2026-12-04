@@ -41,7 +41,9 @@ found=0
 # Scope "all" covers file text, paths and messages; "paths" covers paths only.
 # Home paths are caught here whatever the user name. The owner's host names belong
 # in the private term list. The GitHub user name does not: it is public, and this
-# repo needs it.
+# repo needs it. Links to shared or private AI chats are blocked, because a link
+# gives access to a chat that this repo must not expose. A link needs an id after
+# the path, so a plain mention of a site or a path passes.
 # shellcheck disable=SC2016 # Literal regular expressions.
 machine_patterns=(
   'home directory path|all|(^|[^A-Za-z0-9._~:/-]|file://)/(Users|home)/[^]/[:space:]<>${}*"[]+'
@@ -51,6 +53,7 @@ machine_patterns=(
   'Mac host name|all|[A-Za-z0-9]+-(MacBook|iMac|Mac-mini|Mac-Studio|Mac-Pro)'
   'Codex trust setting|all|trust_level[[:space:]]*='
   'Codex command rule|all|prefix_rule[[:space:]]*[(]'
+  'chat share link|all|(^|[^A-Za-z0-9.-])(www[.])?(claude[.]ai/(share|chat)|chatgpt[.]com/(share|c)|chat[.]openai[.]com/share|gemini[.]google[.]com/share|g[.]co/gemini/share)/[A-Za-z0-9]'
   'Claude Code local settings file|paths|(^|/)settings[.]local[.]json$'
 )
 

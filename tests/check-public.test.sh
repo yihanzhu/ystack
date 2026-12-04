@@ -263,6 +263,12 @@ machine_case 'Windows home path in lower case' a.txt 'c:/us''ers/someone/x' 'Win
 machine_case 'macOS temporary folder' a.txt '/var/fol''ders/ab/T/x' 'macOS temporary folder'
 machine_case 'local host name' a.txt 'ssh build-box''.local now' 'local host name'
 machine_case 'Mac host name' a.txt 'host Jos-Mac''Book-Pro' 'Mac host name'
+for link in claude.ai/sh''are/a1 claude.ai/ch''at/a1 chatgpt.com/sh''are/a1 chatgpt.com/''c/a1 \
+  chat.openai.com/sh''are/a1 gemini.google.com/sh''are/a1 g.co/gemini/sh''are/a1; do
+  machine_case "chat link $link" a.txt "see $link now" 'chat share link'
+  machine_case "chat link with https and www: $link" a.txt "(https://www.$link)" 'chat share link'
+  machine_case "chat link with https: $link" a.txt "https://$link" 'chat share link'
+done
 machine_case 'permission object' .claude/settings.json '{"permiss''ions": {}}' 'agent permission list'
 machine_case 'permission list over several lines' .claude/settings.json \
   "$(printf '{\n  "al''low":\n  [\n    "Bash(ls)"\n  ]\n}')" 'agent permission list'
@@ -284,8 +290,21 @@ clean_case 'ignore entry for the local settings file' .gitignore '.claude/settin
 clean_case 'a dotenv file name' notes.md 'cp .env.example .env''.local'
 clean_case 'a web URL with a home route' notes.md 'https://example.com/ho''me/page'
 clean_case 'an allow list in other JSON' data/colors.json '{"al''low": ["red"]}'
+clean_case 'a plain mention of claude.ai' notes.md 'Open https://claude.ai/ or claude.ai/new.'
+clean_case 'a plain mention of chatgpt.com' notes.md 'Open https://www.chatgpt.com and chatgpt.com/codex.'
+clean_case 'a chat path with no id' notes.md 'Links look like claude.ai/sh''are/ and chatgpt.com/''c/.'
+clean_case 'a sub-domain of a chat host' notes.md 'https://docs.claude.ai/sh''are/a1'
+clean_case 'a host with a dash before the chat host name' notes.md 'https://my-chatgpt.com/''c/a1'
+clean_case 'a site that only ends like a chat host' notes.md 'https://notclaude.ai/sh''are/a1'
 commit_all "notes from $home_path"
 expect 'home path in a commit message' 1 'a machine-specific value (home directory path)' range "$base" HEAD
+base=$(tip)
+for link in claude.ai/sh''are/a1 claude.ai/ch''at/a1 chatgpt.com/sh''are/a1 chatgpt.com/''c/a1 \
+  chat.openai.com/sh''are/a1 gemini.google.com/sh''are/a1 g.co/gemini/sh''are/a1; do
+  commit_all "chat: https://www.$link"
+  expect "chat link in a commit message: $link" 1 'a machine-specific value (chat share link)' range "$base" HEAD
+  base=$(tip)
+done
 
 # A fake gitleaks shows that an empty report or a scanner error never passes.
 fake_cache=$scratch/fake-cache
