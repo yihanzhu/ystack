@@ -21,8 +21,7 @@ fi
 # kit/install.sh links each folder by its name into ~/.claude/skills and
 # ~/.agents/skills, next to skills from other sources.
 skills=0
-for dir in kit/skills/*/; do
-  dir=${dir%/}
+while IFS= read -r dir; do
   folder=${dir##*/}
   skills=$((skills + 1))
   case $folder in
@@ -33,53 +32,69 @@ for dir in kit/skills/*/; do
     fail "$folder has a SKILL.md"
     continue
   fi
-  name=$(awk 'NR == 1 && $0 != "---" { exit } NR > 1 && $0 == "---" { exit }
-    NR > 1 && /^name:/ { sub(/^name:[[:space:]]*/, ""); gsub(/["'\'']/, ""); print; exit }' "$dir/SKILL.md")
+  # The name counts only inside front matter that opens on line 1 and closes.
+  name=$(awk '
+    NR == 1 { if ($0 != "---") exit; next }
+    $0 == "---" { closed = 1; exit }
+    /^name:/ && !seen {
+      seen = 1; v = $0
+      sub(/^name:[[:space:]]*/, "", v); sub(/[[:space:]]+#.*$/, "", v); sub(/[[:space:]]+$/, "", v)
+      if (v ~ /^".*"$/ || v ~ /^'\''.*'\''$/) v = substr(v, 2, length(v) - 2)
+      name = v
+    }
+    END { if (closed) print name }' "$dir/SKILL.md")
   if [ "$name" = "$folder" ]; then
     pass "$folder/SKILL.md is named $folder"
   else
     fail "$folder/SKILL.md is named $folder" "front matter says '${name:-nothing}'"
   fi
-done
+done < <(find kit/skills -mindepth 1 -maxdepth 1 -type d | sort)
 [ "$skills" -gt 0 ] || fail 'kit/skills holds at least one skill'
 
 # A session ID has the shape of a UUID. Skills are public and travel to every
 # machine, so they hold none.
-if git ls-files -z -- kit/skills | xargs -0 grep -lE \
-  '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}' 2> /dev/null; then
-  fail 'kit/skills holds no session IDs'
-else
-  pass 'kit/skills holds no session IDs'
-fi
+hits=$(git grep --untracked -lE \
+  '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}' -- kit/skills)
+case $? in
+  0) fail 'kit/skills holds no session IDs' "${hits//$'\n'/ }" ;;
+  1) pass 'kit/skills holds no session IDs' ;;
+  *) fail 'kit/skills holds no session IDs' 'git grep failed' ;;
+esac
 
-# Each repo path that the agent docs name in backquotes or in a link exists.
-# In backquotes, a path counts when it has a folder part and either a file
-# extension or a tracked top-level folder first, so `~/...`, `$HOME`, tags,
-# commands and bare file names are skipped. A link target always counts.
+# Each repo path that the agent docs name exists. A link target or reference
+# definition is read from the doc's folder, as GitHub reads it. A path in
+# backquotes is read from the repo root, and counts when it has a folder part
+# and either a tracked top-level folder first or a file extension, so
+# commands, owner/repo names and host names are skipped.
 tops=$(git ls-files | awk -F/ 'NF > 1 { print $1 }' | sort -u)
 # shellcheck disable=SC2016 # The backquotes are Markdown, not a command.
-refs='`[^`]+`|\]\([^)]+\)'
+refs='`[^`]+`|\]\([^)]+\)|^\[[^]]+\]:[[:space:]]*[^[:space:]]+'
 missing=()
 for doc in AGENTS.md README.md kit/skills/README.md; do
   [ -f "$doc" ] || continue
   dir=$(dirname "$doc")
   while IFS= read -r ref; do
-    link=false
-    case $ref in ']('*) link=true ;; esac
-    ref=${ref#\](}
-    ref=${ref#\`}
-    ref=${ref%%[[:space:]\`)]*}
+    case $ref in
+      '`'*) code=true; ref=${ref#\`}; ref=${ref%\`} ;;
+      ']('*) code=false; ref=${ref#\](}; ref=${ref%)} ;;
+      *) code=false; ref=${ref#*\]:}; ref=${ref#"${ref%%[![:space:]]*}"} ;;
+    esac
+    ref=${ref%%[[:space:]]*}
+    ref=${ref#<}
+    ref=${ref%>}
     ref=${ref%%#*}
-    case $ref in '' | '~'* | '$'* | /* | http*) continue ;; esac
-    if ! $link; then
+    case $ref in '' | '~'* | '$'* | /*) continue ;; esac
+    [[ $ref =~ ^[A-Za-z][A-Za-z0-9+.-]*: ]] && continue
+    if $code; then
       case $ref in */*) ;; *) continue ;; esac
-      case $ref in
-        *.md | *.sh | *.yml | *.json | *.html | *.css | *.svg | *.png) ;;
-        *) printf '%s\n' "$tops" | grep -qx -- "${ref%%/*}" || continue ;;
-      esac
+      if ! printf '%s\n' "$tops" | grep -qxF -- "${ref%%/*}"; then
+        case ${ref%%/*} in ?*.*) continue ;; esac
+        case ${ref##*/} in ?*.?*) ;; *) continue ;; esac
+      fi
+      path=$ref
+    else
+      path=$dir/$ref
     fi
-    path=$ref
-    [ "$dir" = . ] || [ -e "$ref" ] || path=$dir/$ref
     [ -e "$path" ] || missing+=("$doc: $ref")
   done < <(grep -oE "$refs" "$doc")
 done
