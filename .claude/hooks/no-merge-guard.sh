@@ -67,6 +67,9 @@ method_re="(^|[[:space:]])(-[A-Za-z]*X|--method|--request)([[:space:]]+|=)?([^[:
 read_method="^[\"']?([Gg][Ee][Tt]|[Hh][Ee][Aa][Dd])[\"']?\$"
 field_re="(^|[[:space:]])(-[A-Za-z]*[fF]|--field|--raw-field|--input)"
 gh_api='gh[[:space:]]+api'
+# gh reads the word after one of these options as its value, never as a method.
+# Grouped short flags count too, as in -iH.
+value_opt="(^|[[:space:]])(-[A-Za-z]*[HqtpfF]|--header|--hostname|--input|--jq|--template|--preview|--cache|--field|--raw-field)\$"
 # The text up to the next quoted string, and that string, read from the left.
 next_quote="^([^\"']*)(\"([^\"\\\\]|\\\\.)*\"|'[^']*')"
 
@@ -74,11 +77,15 @@ next_quote="^([^\"']*)(\"([^\"\\\\]|\\\\.)*\"|'[^']*')"
 # HEAD, so "$M" counts, or gh api fields or an input file with no method, as gh
 # then sends a POST.
 is_write() {
-  local rest=$1 has_method=false
+  local rest=$1 has_method=false match value before
   while [[ $rest =~ $method_re ]]; do
+    match=${BASH_REMATCH[0]}
+    value=${BASH_REMATCH[4]}
+    before=${rest%%"$match"*}
+    rest=${rest#*"$match"}
+    [[ $before =~ $value_opt ]] && continue
     has_method=true
-    [[ ${BASH_REMATCH[4]} =~ $read_method ]] || return 0
-    rest=${rest#*"${BASH_REMATCH[0]}"}
+    [[ $value =~ $read_method ]] || return 0
   done
   ! $has_method && [[ $1 =~ $gh_api ]] && [[ $1 =~ $field_re ]]
 }
