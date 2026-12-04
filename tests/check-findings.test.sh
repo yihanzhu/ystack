@@ -206,7 +206,12 @@ if { [ "$got" = 0 ] && printf '%s' "$out" | grep -q '### ID: title'; } || { [ "$
 else
   fail "--help with unusable TMPDIR (exit $got): $out"
 fi
-if ! "$tool" --help >&- 2> /dev/null; then pass "--help fails when it cannot write"; else fail "--help fails when it cannot write"; fi
+# Each write to /dev/full fails. Where it is missing, stdout is closed. Linux
+# needs /dev/full: bash 5 puts the here-document pipe on a closed fd 1.
+help_unwritable() {
+  if [ -w /dev/full ]; then "$tool" --help > /dev/full 2> /dev/null; else "$tool" --help >&- 2> /dev/null; fi
+}
+if ! help_unwritable; then pass "--help fails when it cannot write"; else fail "--help fails when it cannot write"; fi
 # The test script itself must stop when mktemp fails.
 if [ -z "${CHECK_FINDINGS_TEST_NESTED:-}" ]; then
   mkdir "$scratch/failbin" "$scratch/failcwd"
