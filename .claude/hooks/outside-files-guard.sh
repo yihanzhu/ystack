@@ -118,16 +118,35 @@ inside() {
   [[ $1 == "$2" ]] || [[ $2 == / ]] || [[ $1 == "$2"/* ]]
 }
 
+# Sets git_root to the nearest folder at or above the tool folder that holds
+# .git. It stays empty when there is none. check-public.sh changes to the Git
+# root of its working folder before it reads a relative term list setting.
+git_root=''
+find_git_root() {
+  local d
+  canon "$cwd_base" /
+  d=$canon_out
+  [ "$d" = / ] && d=''
+  while :; do
+    if [ -e "$d/.git" ]; then git_root=${d:-/}; return; fi
+    [ -n "$d" ] || return
+    d=${d%/*}
+  done
+}
+
 # Sets term_paths to the real paths the term list needs shielded: each list
 # file and its folder, by the given name and by the real name. A relative name
-# counts from the repo root (where check-public.sh runs) and from the tool folder.
+# counts from the Git root of the tool folder, from this checkout and from the
+# tool folder. The Git root may be another checkout than this one.
 term_paths=()
 shield_terms() {
   local f base
   term_paths=()
+  find_git_root
   for f in "$default_list" "$list_file"; do
     [ -n "$f" ] || continue
-    for base in "$root_dir" "$cwd_base"; do
+    for base in "$root_dir" "$cwd_base" "$git_root"; do
+      [ -n "$base" ] || continue
       canon "$f" "$base"
       term_paths+=("$canon_out" "${canon_out%/*}")
       canon "${f%/*}" "$base"
@@ -151,13 +170,19 @@ check_terms_path() {
 }
 
 # Succeeds when the text $1 holds the name $2 as a whole path part. A longer
-# name that only starts with $2 does not count.
+# name that only starts with $2 does not count. An empty name never matches.
+# Both texts go to lower case first, because the prefix removal below compares
+# with case. Each pass removes the name, so the loop always ends.
 names_part() {
-  local s=$1 rest
-  while [[ $s == *"$2"* ]]; do
-    rest=${s#*"$2"}
+  local s=$1 n=$2 rest
+  [ -n "$n" ] || return 1
+  [[ $s == *"$n"* ]] || return 1
+  s=$(printf '%s' "$s" | tr '[:upper:]' '[:lower:]')
+  n=$(printf '%s' "$n" | tr '[:upper:]' '[:lower:]')
+  while [[ $s == *"$n"* ]]; do
+    rest=${s#*"$n"}
     case $rest in
-      '' | [!A-Za-z0-9_.-]*) return 0 ;;
+      '' | [!a-z0-9_.-]*) return 0 ;;
     esac
     s=$rest
   done
@@ -167,7 +192,7 @@ names_part() {
 # Succeeds when the text names the term list or its variables or its folder.
 names_terms() {
   local s=$1 f
-  local re='blocked-terms|YSTACK_BLOCKED_TERMS|(\.config|XDG_CONFIG_HOME[}]?)/ystack'
+  local re='blocked-terms|YSTACK_BLOCKED_TERMS|(\.config|XDG_CONFIG_HOME[}]?)/ystack($|[^A-Za-z0-9_.-])'
   [[ $s =~ $re ]] && return 0
   shield_terms
   for f in "$default_list" "$list_file"; do
@@ -187,24 +212,26 @@ names_terms() {
 # tail or head. No other shell syntax passes: no quotes, $, ;, &, |, backquotes
 # or line breaks. The script path, with the cd target and every link resolved,
 # must be a script of this checkout: a script of another checkout fails.
+# Command names and variable names match with case. It sets only_rest to the
+# text that the leading cd and variable settings do not cover.
 only_runs() {
   local safe='[A-Za-z0-9_./:=@%+,-]'
   local cd_part="(cd[ ]+(${safe}+)[ ]+&&[ ]+)?"
-  local assign="(YSTACK_BLOCKED_TERMS(_FILE)?=${safe}*[ ]+)*"
+  local assign="((YSTACK_BLOCKED_TERMS(_FILE)?=${safe}*[ ]+)*)"
   local script="((bash|sh)[ ]+)?((${safe}*/)?(scripts/(check-public|check)\\.sh|tests/[A-Za-z0-9_.-]+\\.test\\.sh))"
   local tail_part="([ ]+${safe}+)*([ ]+2>&1)?([ ]*\\|[ ]*(tail|head)([ ]+-n?[ ]*[0-9]+)?)?"
-  local re="^[ ]*${cd_part}${assign}${script}${tail_part}[ ]*\$"
+  local re="^[ ]*${cd_part}${assign}(${script}${tail_part})[ ]*\$"
   local base=$cwd_base scr ok=1
-  [[ $1 =~ $re ]] || return 1
-  scr=${BASH_REMATCH[7]}
+  shopt -u nocasematch
+  [[ $1 =~ $re ]] || { shopt -s nocasematch; return 1; }
+  only_rest=${BASH_REMATCH[1]}${BASH_REMATCH[6]}
+  scr=${BASH_REMATCH[9]}
   if [ -n "${BASH_REMATCH[2]}" ]; then
     canon "${BASH_REMATCH[2]}"
     base=$canon_out
   fi
   canon "$scr" "$base"
   scr=$canon_out
-  # The paths compare exactly, with case.
-  shopt -u nocasematch
   case $scr in
     "$root_dir"/scripts/check.sh | "$root_dir"/scripts/check-public.sh) ok=0 ;;
     "$root_dir"/tests/*.test.sh) [[ ${scr#"$root_dir"/tests/} == */* ]] || ok=0 ;;
@@ -214,17 +241,11 @@ only_runs() {
 }
 
 check_bash() {
-  local text=${cmd//$'\\\n'/} stripped tok
+  local text=${cmd//$'\\\n'/}
   names_terms "$text" || return 0
+  # The variable settings before the script may name the list. The rest may not.
   if only_runs "$text"; then
-    # The variable settings may name the list. The rest may not.
-    stripped=$text
-    local assign_re='(^|[ ])(YSTACK_BLOCKED_TERMS(_FILE)?=[A-Za-z0-9_./:=@%+,-]*)'
-    while [[ $stripped =~ $assign_re ]]; do
-      tok=${BASH_REMATCH[2]}
-      stripped=${stripped/"$tok"/}
-    done
-    names_terms "$stripped" || return 0
+    names_terms "$only_rest" || return 0
   fi
   block "$terms_msg"
 }
@@ -267,6 +288,8 @@ read_exact() {
   [ -f "$1" ] && [ -r "$1" ] || block "the hook could not read $1."
   file_text=$(cat -- "$1" && printf x) || block "the hook could not read $1."
   file_text=${file_text%x}
+  # Command substitution drops NUL bytes. A file that holds one cannot compare.
+  [ "$(wc -c < "$1" | tr -d ' ')" = "${#file_text}" ] || block "$1 holds a NUL byte, so the hook cannot compare it."
 }
 
 # Blocks a Write that changes the kit block of file $1. The file must have the
@@ -274,8 +297,9 @@ read_exact() {
 # A new file, a file with no block and content with no block all fail.
 check_write() {
   local file=$1 content cur_status cur_text
-  content=$(printf '%s' "$input" | jq -j '(.tool_input.content // "") + "x"') ||
-    block "the hook could not read its input."
+  content=$(printf '%s' "$input" | jq -j '
+    (.tool_input.content // "") | if explode | any(. == 0) then error("nul") else . + "x" end') ||
+    block "the hook could not read its input, or the content holds a NUL byte."
   content=${content%x}
   read_exact "$file"
   extract_block "$file_text"
@@ -293,7 +317,7 @@ check_edit() {
   local file=$1 edits one old new all last cur_status cur_text sim res left
   local sep2=$'\002' sep3=$'\003'
   edits=$(printf '%s' "$input" | jq -j '
-    def chk: if test("[\u0002\u0003]") then error("separator") else . end;
+    def chk: if test("[\u0002\u0003]") or (explode | any(. == 0)) then error("separator") else . end;
     ((if .tool_input.edits then .tool_input.edits else [.tool_input] end)
      | map([ ((.old_string // "") | chk), ((.new_string // "") | chk),
              ((.replace_all // false) | tostring) ] | join("\u0002"))
