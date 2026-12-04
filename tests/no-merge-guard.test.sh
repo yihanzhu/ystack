@@ -171,6 +171,8 @@ expect 'ruleset read with grouped -iXGET' 0 "$(command_input 'gh api -iXGET repo
 expect 'settings write with a redirection before XGET' 2 "$(command_input 'gh api repos/o/r/hooks -t 2>/dev/null -XGET -f marker=test')"
 expect 'settings write with an attached redirection before XGET' 2 "$(command_input 'gh api repos/o/r/hooks -t>/dev/null -XGET -f marker=test')"
 expect 'settings write with two redirections before XGET' 2 "$(command_input 'gh api repos/o/r/hooks -t 2>&1 >/dev/null -XGET -f marker=test')"
+expect 'settings write with an attached redirection after the path' 2 "$(command_input 'gh api repos/o/r/hooks>/dev/null -f marker=test')"
+expect 'repository write with an attached redirection after the path' 2 "$(command_input 'gh api repos/o/r>|/dev/null -X PATCH -f description=x')"
 expect 'settings write after a >| redirection' 2 "$(command_input 'gh api repos/o/r/hooks >| /dev/null -f marker=test')"
 expect 'ruleset write after a >| redirection' 2 "$(command_input 'gh api repos/o/r/rulesets >| /dev/null -f x=y')"
 expect 'settings write with -XGET as a redirection target' 2 "$(command_input 'gh api repos/o/r/hooks -f marker=test > -XGET')"

@@ -59,8 +59,8 @@ part_re="^(\"([^\"\\\\]|\\\\.)*\"|'[^']*'|\\\\.|[^|;&\"'\\\\])*"
 rest_merge="pulls/([^/[:space:]]+|\\\$\\([^)]*\\)|\`[^\`]*\`)/merge([^[:alnum:]_-]|\$)"
 gate_path="/rulesets([^[:alnum:]_-]|\$)|branches/[^/[:space:]]+/(protection|rename([^[:alnum:]_.-]|\$))|default_branch"
 # The repository itself (its settings), and the paths right under it that hold
-# settings, secrets, variables or access.
-settings_path="(^|[[:space:]/])repos/[^/[:space:]]+/[^/[:space:]?]+(/(actions/(secrets|variables|permissions)|environments|collaborators|hooks|keys|pages|autolinks|vulnerability-alerts|automated-security-fixes|private-vulnerability-reporting)([/?[:space:]]|\$)|/?([?[:space:]]|\$))"
+# settings, secrets, variables or access. A path can end at a redirection.
+settings_path="(^|[[:space:]/])repos/[^/[:space:]]+/[^/[:space:]?]+(/(actions/(secrets|variables|permissions)|environments|collaborators|hooks|keys|pages|autolinks|vulnerability-alerts|automated-security-fixes|private-vulnerability-reporting)([/?<>[:space:]]|\$)|/?([?<>[:space:]]|\$))"
 # Grouped short flags count too, as in -iX or -if. The value ends at a space,
 # a closing parenthesis, a backquote or a redirection.
 method_re="(^|[[:space:]])(-[A-Za-z]*X|--method|--request)([[:space:]]+|=)?([^[:space:])\`<>]*)"
