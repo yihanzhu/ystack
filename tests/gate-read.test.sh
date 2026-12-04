@@ -408,6 +408,130 @@ echo "gh: Branch not protected (HTTP 404)" > "$FIX/${R}_branches_release+1_prote
 go --repo o/r --branch release+1
 expect '--branch release+1' 1 'gate: not enforced'
 
+# Only the exact message means no classic protection.
+setup exact
+ruleset_rules 5 true 99 build > "$FIX/${R}_rules_branches_main.json"
+echo '{"bypass_actors":[]}' > "$FIX/${R}_rulesets_5.json"
+echo '{"message":"Cannot confirm: Branch not protected","status":"404"}' > "$FIX/${R}_branches_main_protection.json"
+echo "gh: Cannot confirm: Branch not protected (HTTP 404)" > "$FIX/${R}_branches_main_protection.err"
+go --repo o/r
+expect 'a 404 whose message only holds the text' 2 'gate: unknown'
+drop "${R}_branches_main_protection.json"
+go --repo o/r
+expect 'the same on stderr only' 2 'gate: unknown'
+
+# Wrong types are not evidence.
+setup types
+echo '{"bypass_actors":[]}' > "$FIX/${R}_rulesets_5.json"
+echo '{"allow_auto_merge":true}' > "$FIX/$R.json"
+ruleset_rules 5 '"false"' 99 build > "$FIX/${R}_rules_branches_main.json"
+go --repo o/r
+expect 'strict policy as a string' 2 'gate: unknown'
+ruleset_rules 5 true 99 build | jq '(.[1].parameters.required_status_checks) = [{}]' > "$FIX/${R}_rules_branches_main.json"
+go --repo o/r
+expect 'a check with no context' 2 'gate: unknown'
+ruleset_rules 5 true '"15368"' build > "$FIX/${R}_rules_branches_main.json"
+go --repo o/r
+expect 'an app id as a string' 2 'gate: unknown'
+ruleset_rules 5 true 99 build | jq '(.[1].parameters.required_status_checks) = {}' > "$FIX/${R}_rules_branches_main.json"
+go --repo o/r
+expect 'the check list as an object' 2 'gate: unknown'
+ruleset_rules 5 true 99 build | jq '.[1].parameters.strict_required_status_checks_policy = 1' > "$FIX/${R}_rules_branches_main.json"
+go --repo o/r
+expect 'strict policy as a number' 2 'gate: unknown'
+ruleset_rules 5 true 99 build | jq '.[0].ruleset_id = "5"' > "$FIX/${R}_rules_branches_main.json"
+go --repo o/r
+expect 'a rule set id as a string' 2 'gate: unknown'
+echo '[1]' > "$FIX/${R}_rules_branches_main.json"
+go --repo o/r
+expect 'a rule that is not an object' 2 'gate: unknown'
+setup ctypes
+echo '{"allow_auto_merge":true}' > "$FIX/$R.json"
+classic_json true true 99 ci | jq '.required_status_checks.strict = "true"' > "$FIX/${R}_branches_main_protection.json"
+rm -f "$FIX/${R}_branches_main_protection.err"
+go --repo o/r
+expect 'classic strict as a string' 2 'gate: unknown'
+classic_json true true '"15368"' ci > "$FIX/${R}_branches_main_protection.json"
+go --repo o/r
+expect 'classic app id as a string' 2 'gate: unknown'
+classic_json true true 99 ci | jq '.required_status_checks.contexts = "ci"' > "$FIX/${R}_branches_main_protection.json"
+go --repo o/r
+expect 'classic contexts as a string' 2 'gate: unknown'
+classic_json true true 99 ci | jq '.required_status_checks.checks = [{}]' > "$FIX/${R}_branches_main_protection.json"
+go --repo o/r
+expect 'classic check with no context' 2 'gate: unknown'
+
+classic_json true true 99 ci > "$FIX/${R}_branches_main_protection.json"
+ruleset_rules 5 true 99 '' > "$FIX/${R}_rules_branches_main.json"
+echo '{"bypass_actors":[]}' > "$FIX/${R}_rulesets_5.json"
+go --repo o/r
+expect 'a check with an empty context' 2 'gate: unknown'
+echo '[]' > "$FIX/${R}_rules_branches_main.json"
+classic_json true true 99 ci | jq '.required_status_checks.contexts = [null]' > "$FIX/${R}_branches_main_protection.json"
+go --repo o/r
+expect 'classic contexts with a null' 2 'gate: unknown'
+classic_json true true 99 ci | jq '.required_status_checks.contexts = {a: "ci"}' > "$FIX/${R}_branches_main_protection.json"
+go --repo o/r
+expect 'classic contexts as an object' 2 'gate: unknown'
+classic_json true true 99 ci | jq '.required_status_checks.checks = {}' > "$FIX/${R}_branches_main_protection.json"
+go --repo o/r
+expect 'classic checks as an object' 2 'gate: unknown'
+
+# Incomplete bypass data is not "no bypass".
+setup bp-a
+classic_json true true 99 ci | jq 'del(.enforce_admins)' > "$FIX/${R}_branches_main_protection.json"
+rm -f "$FIX/${R}_branches_main_protection.err"
+go --repo o/r
+expect 'classic without enforce_admins' 2 'direct_push_blocked: unknown' 'gate: unknown'
+classic_json true true 99 ci | jq '.enforce_admins = {enabled: "true"}' > "$FIX/${R}_branches_main_protection.json"
+go --repo o/r
+expect 'classic enforce_admins as a string' 2 'direct_push_blocked: unknown'
+classic_json true true 99 ci > "$FIX/${R}_branches_main_protection.json"
+go --repo o/r
+expect 'classic with enforce_admins true' 0 'direct_push_blocked: yes' 'gate: enforced'
+classic_json true true 99 ci | jq '.required_pull_request_reviews.bypass_pull_request_allowances = {users: {login: "u"}}' \
+  > "$FIX/${R}_branches_main_protection.json"
+go --repo o/r
+expect 'bypass users as an object' 2 'direct_push_blocked: unknown' 'gate: unknown'
+classic_json true true 99 ci | jq '.required_pull_request_reviews.bypass_pull_request_allowances = {teams: "t", users: [], apps: []}' \
+  > "$FIX/${R}_branches_main_protection.json"
+go --repo o/r
+expect 'bypass teams as a string' 2 'direct_push_blocked: unknown'
+classic_json true true 99 ci | jq '.required_pull_request_reviews.bypass_pull_request_allowances = "x"' \
+  > "$FIX/${R}_branches_main_protection.json"
+go --repo o/r
+expect 'bypass allowances as a string' 2 'direct_push_blocked: unknown'
+classic_json true true 99 ci | jq '.required_pull_request_reviews.bypass_pull_request_allowances = {users: [], teams: [], apps: []}' \
+  > "$FIX/${R}_branches_main_protection.json"
+go --repo o/r
+expect 'empty bypass allowances' 0 'direct_push_blocked: yes'
+setup bp-c
+{ ruleset_rules 5 true 99 build | jq '. + [{type: "deletion"}]'; } > "$FIX/${R}_rules_branches_main.json"
+echo '{"bypass_actors":[]}' > "$FIX/${R}_rulesets_5.json"
+go --repo o/r
+expect 'an extra rule with no rule set id' 2 'direct_push_blocked: unknown' 'gate: unknown'
+ruleset_rules 5 true 99 build | jq '. + [{type: "deletion", ruleset_id: 5}]' > "$FIX/${R}_rules_branches_main.json"
+go --repo o/r
+expect 'an extra rule with a rule set id' 0 'gate: enforced'
+
+# Every page of the rules must be a list.
+setup page-null
+{ ruleset_rules 5 true 99 build; echo null; } > "$FIX/${R}_rules_branches_main.json"
+echo '{"bypass_actors":[]}' > "$FIX/${R}_rulesets_5.json"
+go --repo o/r
+expect 'a null page of rules' 2 'gate: unknown'
+{ ruleset_rules 5 true 99 build; echo '{"a":1}'; } > "$FIX/${R}_rules_branches_main.json"
+go --repo o/r
+expect 'an object page of rules' 2 'gate: unknown'
+
+# An unreadable rule set is unknown, also when another fact blocks the gate.
+setup lone-strict
+ruleset_rules 5 true 99 build | jq '[.[] | select(.type == "required_status_checks")]' > "$FIX/${R}_rules_branches_main.json"
+echo '{"message":"Forbidden","status":"403"}' > "$FIX/${R}_rulesets_5.json"
+echo "gh: Forbidden (HTTP 403)" > "$FIX/${R}_rulesets_5.err"
+go --repo o/r
+expect 'only a check rule, rule set unreadable' 2 'direct_push_blocked: unknown' 'gate: unknown'
+
 # Bad arguments.
 for args in '' '--repo o' '--repo o/r --branch a..b' '--repo o/r --branch a?b' '--repo o/r --branch' '--repo o/r --bogus' '--repo o/r --branch -x' '--repo o/r --repo'; do
   # shellcheck disable=SC2086

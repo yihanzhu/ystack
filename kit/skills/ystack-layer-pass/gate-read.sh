@@ -58,10 +58,13 @@ why() {
 }
 
 call "repos/$repo/rules/branches/$branch" --paginate || unknown "$(why "rules/branches/$branch")"
-# The pages are separate lists. One list per page becomes one list.
-rules=$(printf '%s' "$out" | jq -s 'add' 2> /dev/null) || rules=null
-printf '%s' "$rules" | jq -e 'type == "array"' > /dev/null 2>&1 \
-  || unknown "rules/branches/$branch did not return a list"
+# The pages are separate lists. Each page must be a list: a bad page must not
+# vanish in the join. A rule must be an object, and its rule set id a number.
+rules=$(printf '%s' "$out" | jq -s 'if all(.[]; type == "array") then add else error("bad page") end' 2> /dev/null) \
+  || rules=null
+printf '%s' "$rules" | jq -e 'type == "array" and all(.[]; type == "object"
+    and (.ruleset_id | type | IN("null", "number")))' > /dev/null 2>&1 \
+  || unknown "rules/branches/$branch did not return a list of rules"
 
 # Classic protection is absent only when the call answers 404 with the
 # message "Branch not protected". Any other failure is unknown.
@@ -74,8 +77,9 @@ else
   code=$(printf '%s' "$out" | jq -r '.status? // empty' 2> /dev/null)
   [ -n "$code" ] || code=$(printf '%s' "$err" | sed -n 's/.*(HTTP \([0-9]*\)).*/\1/p')
   text=$(printf '%s' "$out" | jq -r '.message? // empty' 2> /dev/null)
-  [ -n "$text" ] || text=$err
-  if [ "$code" = 404 ] && [[ $text == *"Branch not protected"* ]]; then
+  # Without a body, take the message of gh: "gh: MESSAGE (HTTP 404)".
+  [ -n "$text" ] || text=$(printf '%s' "$err" | sed -n '1s/^gh: //; 1s/ (HTTP [0-9]*)$//p')
+  if [ "$code" = 404 ] && [ "$text" = "Branch not protected" ]; then
     classic=null
   else
     unknown "$(why "branches/$branch/protection")"
@@ -90,8 +94,7 @@ auto_merge=$(printf '%s' "$out" | jq -r 'if .allow_auto_merge then "on" else "of
 # Bypass: "yes" when a bypass is shown, "unknown" when it cannot be read.
 # A rule without a rule set id has a bypass list that nothing can read.
 bypass=none
-if printf '%s' "$rules" | jq -e 'any(.[]; (.type == "pull_request" or .type == "required_status_checks")
-    and .ruleset_id == null)' > /dev/null 2>&1; then
+if printf '%s' "$rules" | jq -e 'any(.[]; .ruleset_id == null)' > /dev/null 2>&1; then
   bypass=unknown
 fi
 for id in $(printf '%s' "$rules" | jq -r '[.[].ruleset_id | select(. != null)] | unique | .[]'); do
@@ -104,12 +107,21 @@ for id in $(printf '%s' "$rules" | jq -r '[.[].ruleset_id | select(. != null)] |
     bypass=unknown
   fi
 done
-if printf '%s' "$classic" | jq -e '.enforce_admins.enabled == false' > /dev/null 2>&1; then
-  bypass=yes
-fi
+# Classic protection must show that admins are held to it: a missing or odd
+# value is unknown, not "no bypass".
+case $(printf '%s' "$classic" | jq -r 'if . == null then "ok"
+    elif .enforce_admins.enabled == false then "yes"
+    elif .enforce_admins.enabled == true then "ok" else "unknown" end' 2> /dev/null) in
+  yes) bypass=yes ;;
+  ok) ;;
+  *) [ "$bypass" = yes ] || bypass=unknown ;;
+esac
 # Classic protection can let named users, teams or apps skip the PR rule.
-allowed=$(printf '%s' "$classic" | jq -r '(.required_pull_request_reviews.bypass_pull_request_allowances // {})
-  | [.users, .teams, .apps | arrays | length] | any(. > 0)' 2> /dev/null)
+# Each list must be a list.
+allowed=$(printf '%s' "$classic" | jq -r '(.required_pull_request_reviews.bypass_pull_request_allowances // {}) as $a
+  | if ($a | type) != "object" then "bad"
+    elif any(["users", "teams", "apps"][]; $a[.] != null and ($a[.] | type) != "array") then "bad"
+    else ([$a.users, $a.teams, $a.apps | arrays | length] | any(. > 0)) end' 2> /dev/null)
 case $allowed in
   true) bypass=yes ;;
   false) ;;
@@ -120,6 +132,17 @@ esac
 facts=$(printf '%s\n%s\n' "$rules" "$classic" | jq -n --arg bypass "$bypass" '
   input as $rules | input as $classic
   | def anyapp: if . == null or . < 0 then null else . end;
+  def okcheck($k): type == "object" and (.context | type == "string" and length > 0)
+    and (.[$k] | type | IN("null", "number"));
+  ([$rules[] | select(.type == "required_status_checks") | .parameters
+    | ((.strict_required_status_checks_policy | type) != "boolean")
+      or ((.required_status_checks | type) != "array")
+      or (.required_status_checks | any(.[]; okcheck("integration_id") | not))] | any) as $badrules
+  | (if $classic == null or $classic.required_status_checks == null then false
+     else $classic.required_status_checks
+       | ((.strict | type) != "boolean")
+         or ((.contexts // []) | type != "array") or ((.contexts // []) | any(.[]; type != "string"))
+         or ((.checks // []) | type != "array") or ((.checks // []) | any(.[]; okcheck("app_id") | not)) end) as $badclassic |
   ($classic.required_status_checks.checks // []) as $cchecks
   | ([$rules[] | select(.type == "required_status_checks")
       | .parameters.required_status_checks[]?
@@ -132,18 +155,19 @@ facts=$(printf '%s\n%s\n' "$rules" "$classic" | jq -n --arg bypass "$bypass" '
   | (([$rules[] | select(.type == "pull_request")] | length > 0)
      or ($classic.required_pull_request_reviews != null and $classic != null)) as $pr
   | (([$rules[] | select(.type == "required_status_checks")
-       | .parameters.strict_required_status_checks_policy] | any)
+       | .parameters.strict_required_status_checks_policy == true] | any)
      or ($classic.required_status_checks.strict == true)) as $strict
   | {pr_required: (if $pr then "yes" else "no" end),
      checks: (if ($checks | length) == 0 then "none"
               else ($checks | map(.context + " (app " + ((.app // "any") | tostring) + ")") | join(", ")) end),
      has_checks: (($checks | length) > 0),
+     bad: ($badrules or $badclassic),
      up_to_date: (if $strict then "yes" else "no" end),
      pinned: (if ($checks | length) > 0
               and ($checks | all(.app != null and .app != 15368)) then "yes" else "no" end),
      push: (if $bypass == "yes" then "no"
-            elif $pr | not then "no"
             elif $bypass == "unknown" then "unknown"
+            elif $pr | not then "no"
             else "yes" end)}' 2> /dev/null)
 
 f() { printf '%s' "$facts" | jq -r ".$1"; }
@@ -153,14 +177,17 @@ has_checks=$(f has_checks)
 up_to_date=$(f up_to_date)
 push=$(f push)
 pinned=$(f pinned)
+bad=$(f bad)
 checks=$(f checks)
 
 # Failed jq leaves the facts blank. Exit 0 needs facts that were read. A blank or odd fact is never "enforced".
 valid() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; }
 if ! { valid "$pr_required" "yes no" && valid "$has_checks" "true false" && valid "$up_to_date" "yes no" \
-  && valid "$push" "yes no unknown" && valid "$pinned" "yes no"; }; then
+  && valid "$push" "yes no unknown" && valid "$pinned" "yes no" && valid "$bad" "true false"; }; then
   unknown "the facts could not be computed"
 fi
+
+[ "$bad" = false ] || unknown "a rule has a field of the wrong type"
 
 echo "pr_required: $pr_required"
 echo "required_checks: $checks"

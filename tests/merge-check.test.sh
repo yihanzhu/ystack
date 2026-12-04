@@ -38,6 +38,8 @@ while [ $# -gt 0 ]; do
 done
 [ "$method" = GET ] || exit 9
 key=$(printf '%s' "${ep%%\?*}" | tr '/' '_')
+# NAME.raw is sent as it is, even when it is not valid JSON.
+[ -f "$FIX/$key.raw" ] && { cat "$FIX/$key.raw"; exit 0; }
 if [ -f "$FIX/$key.err" ] || [ ! -f "$FIX/$key.json" ]; then
   if [ -f "$FIX/$key.json" ]; then
     if [ -n "$filter" ]; then jq -r "$filter" "$FIX/$key.json"; else cat "$FIX/$key.json"; fi
@@ -456,6 +458,61 @@ if grep -q . "$FIX/calls" && ! cat "$scratch"/fix-*/calls | grep -v '^api --meth
 else
   fail 'every call is gh api --method GET and none merges'
 fi
+
+# The compare names the default branch in encoded form.
+setup encoded
+echo '{"default_branch":"ma%69n"}' > "$FIX/$R.json"
+pr_json open o/r 'ma%69n' "$SHA" > "$FIX/${R}_pulls_7.json"
+echo '{"behind_by":1}' > "$FIX/${R}_compare_ma%69n...${SHA}.json"
+echo '{"behind_by":0}' > "$FIX/${R}_compare_main...${SHA}.json"
+good
+expect 'a branch name with percent escapes, read raw' 2 'cannot read'
+echo '{"behind_by":1}' > "$FIX/${R}_compare_ma%2569n...${SHA}.json"
+good
+expect 'a branch name with percent escapes, behind' 1 'moved since the checks ran'
+echo '{"behind_by":0}' > "$FIX/${R}_compare_ma%2569n...${SHA}.json"
+good
+expect 'a branch name with percent escapes, level' 0 ''
+setup slash
+echo '{"default_branch":"rel/1+x"}' > "$FIX/$R.json"
+pr_json open o/r 'rel/1+x' "$SHA" > "$FIX/${R}_pulls_7.json"
+echo '{"behind_by":0}' > "$FIX/${R}_compare_rel_1%2Bx...${SHA}.json"
+good
+expect 'a branch name with a slash and a plus' 0 ''
+
+# A malformed repository body is a read failure.
+setup badrepo
+printf '{"default_branch":"main"} {\n' > "$FIX/$R.raw"
+good
+expect 'a repository body that is not one JSON value' 2 'cannot read'
+
+# A malformed compare body is a read failure.
+setup badcompare
+printf '{"behind_by":0} {\n' > "$FIX/${R}_compare_main...${SHA}.raw"
+good
+expect 'a compare body that is not one JSON value' 2 'cannot read'
+echo '[{"behind_by":0}]' > "$FIX/${R}_compare_main...${SHA}.json"
+good
+expect 'a compare body that is a list' 2 'cannot read'
+
+# The check runs endpoint stops at 1,000 runs. A longer list may hide a failure.
+setup cap
+jq -n --argjson r "$(run_json build completed '"success"')" '[range(10) as $p | {total_count: 1001,
+  check_runs: [range(100) | $r]}]' | jq -c '.[]' > "$FIX/${R}_commits_${SHA}_check-runs.json"
+good
+expect 'more runs than the endpoint returns' 2 'cannot read'
+jq -n --argjson r "$(run_json build completed '"success"')" '[range(10) as $p | {total_count: 1000,
+  check_runs: [range(100) | $r]}]' | jq -c '.[]' > "$FIX/${R}_commits_${SHA}_check-runs.json"
+good
+expect 'exactly 1,000 runs may hide more' 2 'cannot read'
+jq -n --argjson r "$(run_json build completed '"success"')" '[range(2) as $p | {total_count: 150,
+  check_runs: [range(75) | $r]}]' | jq -c '.[]' > "$FIX/${R}_commits_${SHA}_check-runs.json"
+good
+expect '150 runs, all returned' 0 ''
+jq -n --argjson r "$(run_json build completed '"success"')" '[{total_count: 150, check_runs: [range(75) | $r]}]' \
+  | jq -c '.[]' > "$FIX/${R}_commits_${SHA}_check-runs.json"
+good
+expect 'fewer runs than the count says' 2 'cannot read'
 
 # Bad arguments.
 setup args

@@ -72,7 +72,7 @@ stop() {
 # A failed read exits inside $( ), so every assignment passes the status on.
 pr_json=$(get "repos/$repo/pulls/$pr") || exit 2
 repo_json=$(get "repos/$repo") || exit 2
-default_branch=$(printf '%s' "$repo_json" | jq -r '.default_branch // empty')
+default_branch=$(printf '%s' "$repo_json" | jq -r '.default_branch // empty') || fail_read "repos/$repo"
 [ -n "$default_branch" ] || fail_read "repos/$repo"
 pj() { printf '%s' "$pr_json" | jq -r "$1"; }
 state=$(pj '.state // ""') || fail_read "repos/$repo/pulls/$pr"
@@ -96,6 +96,13 @@ head=$(lower "$head")
 runs=$(get_pages "repos/$repo/commits/$head/check-runs?filter=all&per_page=100" check_runs) || exit 2
 statuses=$(get_pages "repos/$repo/commits/$head/statuses?per_page=100") || exit 2
 
+# The endpoint returns at most 1,000 check runs, even with pagination. A count
+# at the cap, or above what came back, may hide a failed run.
+printf '%s' "$runs" | jq -e '. as $pages | [.[].check_runs[]] | length as $n
+  | ([$pages[].total_count | numbers] | max // 0) as $total
+  | $n < 1000 and $total <= $n' > /dev/null 2>&1 \
+  || fail_read "all check runs of $head (the endpoint may hide some)"
+
 # The pages go in on stdin: a large page must not hit the argument limit.
 bad=$(printf '%s\n%s\n' "$runs" "$statuses" | jq -n -r '
   input as $runs | input as $st
@@ -113,8 +120,12 @@ elif [ -n "$bad" ]; then
   reason "checks not successful: $bad"
 fi
 
-compare=$(get "repos/$repo/compare/$default_branch...$head?per_page=1") || exit 2
-behind=$(printf '%s' "$compare" | jq -r '.behind_by // empty')
+# The request layer decodes percent escapes, so the branch name goes in encoded.
+# A slash stays: the compare route reads it as part of the name.
+ref=$(jq -rn --arg b "$default_branch" '$b | @uri | gsub("%2F"; "/")') || fail_read "repos/$repo"
+compare=$(get "repos/$repo/compare/$ref...$head?per_page=1") || exit 2
+behind=$(printf '%s' "$compare" | jq -r 'if type == "object" then .behind_by // empty else empty end') \
+  || fail_read "the compare of $default_branch with $head"
 [[ $behind =~ ^[0-9]+$ ]] || fail_read "the compare of $default_branch with $head"
 [ "$behind" -eq 0 ] || reason "$default_branch moved since the checks ran (PR is $behind commits behind)"
 
