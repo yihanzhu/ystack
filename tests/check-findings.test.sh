@@ -441,8 +441,18 @@ expect "an escaped opener hides no finding" 1 "D2: missing part Gap" "$f"
 { finding D1; echo 'The example is `<!-- pending'; echo 'review`.'; echo; d2; } > "$f"
 expect "a code span across a line break hides no finding" 1 "D2: missing part Gap" "$f"
 # A stray opener in a part value fails when a finding heading follows inside it.
-{ finding D1 'Fix=use \<!-- to open' ; echo "### D2: t"; echo "- **Now**: n"; } > "$f"
+{ finding D1 'Fix=use <!-- to open'; echo "### D2: t"; echo "- **Now**: n"; } > "$f"
 expect "a stray opener in a part value fails at the next heading" 1 "line 9: a finding heading inside an HTML comment that opened at line 4" "$f"
+# An escaped opener in a part value is plain text. A fence after it must still pair.
+{ finding D1 'Recommendation=do. Show how to render \<!-- literally.'; echo; echo '```markdown'; echo '\<!-- pending -->'; echo '```'; echo; d2; } > "$f"
+expect "an escaped opener in a part value leaves the fence pairing intact" 1 "D2: missing part Gap" "$f"
+finding D1 'Recommendation=do. Use \<!-- here.' > "$f"
+expect "an escaped opener with no closer is no unclosed comment" 0 "" "$f"
+{ finding D1; echo '\<!-- not a block'; echo; d2; } > "$f"
+expect "a left-margin escaped opener opens no block" 1 "D2: missing part Gap" "$f"
+# A fence that never closes hides the rest of the file.
+{ finding D1; echo; echo '```'; echo 'code'; } > "$f"
+expect "an unclosed fence after the last finding fails" 1 "a code fence opened at line 10 never closes; the lines after it are not checked" "$f"
 # A real block comment around a finding fails on purpose.
 { echo '<!--'; finding D1; echo '-->'; } > "$f"
 expect "a block comment around a finding fails on purpose" 1 "a finding heading inside an HTML comment that opened at line 1" "$f"

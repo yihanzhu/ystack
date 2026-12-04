@@ -37,7 +37,8 @@ A part may continue on the lines below it, up to the next blank line, block
 quote or list item at the left margin. HTML comments are not content: a part
 that holds only a comment is empty. Text inside a fenced code block (``` or
 ~~~) is not Markdown structure: the check skips it, so a finding inside a
-fence does not count.
+fence does not count. A fence that never closes hides the rest of the file,
+so the check fails. A "<" after a backslash opens no comment.
 
 It fails when:
   - an ID does not match the form, or an ID repeats;
@@ -107,6 +108,17 @@ function findrun(s, n,   pos, k, st, len) {
   }
   return 0
 }
+# Position of the first "<!--" in s that no backslash precedes, or 0. Markdown
+# reads "\<!--" as plain text: the backslash escapes the "<".
+function findopen(s,   pos, k, st) {
+  pos = 1
+  while ((k = index(substr(s, pos), "<!--")) > 0) {
+    st = pos + k - 1
+    if (st == 1 || substr(s, st - 1, 1) != "\\") return st
+    pos = st + 4
+  }
+  return 0
+}
 # Cleans one line, left to right. A closed HTML comment becomes a space. A
 # one-line code span becomes the word "code": a marker inside it is no marker,
 # and a part that holds only a code span still has content. A backtick run
@@ -117,7 +129,7 @@ function opencut(s,   out, a, b, n, e, rest) {
   out = ""
   while (1) {
     a = index(s, "`")
-    b = index(s, "<!--")
+    b = findopen(s)
     if (a == 0 && b == 0) break
     if (b > 0 && (a == 0 || b < a)) {
       e = index(substr(s, b + 4), "-->")
@@ -189,6 +201,7 @@ BEGIN {
     sub(/^ +/, "", f)
     fchar = substr(f, 1, 1)
     flen = length(f)
+    fline = NR
     curpart = ""
     next
   }
@@ -244,6 +257,7 @@ BEGIN {
 END {
   flush()
   if (incomment) fail("an HTML comment opened at line " openline " never closes; the lines after it are not checked")
+  if (fchar != "") fail("a code fence opened at line " fline " never closes; the lines after it are not checked")
   if (count == 0) fail("no findings; a finding starts with a line \"### ID: title\"")
   exit (nprob > 0 ? 1 : 0)
 }
