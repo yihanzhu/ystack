@@ -68,9 +68,38 @@ method_re="(^|[[:space:]])(-[A-Za-z]*X|--method|--request)([[:space:]]+|=)?([^[:
 read_method="^[\"']?([Gg][Ee][Tt]|[Hh][Ee][Aa][Dd])[\"']?\$"
 field_re="(^|[[:space:]])(-[A-Za-z]*[fF]|--field|--raw-field|--input)"
 gh_api='gh[[:space:]]+api'
+# The text up to the next quoted string, and that string, read from the left.
+next_quote="^([^\"']*)(\"([^\"\\\\]|\\\\.)*\"|'[^']*')"
+
+# Returns 0 when $1 asks for a write: a method that is not literally GET or
+# HEAD, so "$M" counts, or gh api fields or an input file with no method, as gh
+# then sends a POST.
+is_write() {
+  local rest=$1 has_method=false
+  while [[ $rest =~ $method_re ]]; do
+    has_method=true
+    [[ ${BASH_REMATCH[4]} =~ $read_method ]] || return 0
+    rest=${rest#*"${BASH_REMATCH[0]}"}
+  done
+  ! $has_method && [[ $1 =~ $gh_api ]] && [[ $1 =~ $field_re ]]
+}
+
+# Sets bare to $1 with each quoted string that holds a space replaced by _.
+bare_words() {
+  local rest=$1 q
+  bare=''
+  while [[ $rest =~ $next_quote ]]; do
+    bare+=${BASH_REMATCH[1]}
+    q=${BASH_REMATCH[2]}
+    rest=${rest:${#BASH_REMATCH[0]}}
+    [[ $q == *[[:space:]]* ]] && q=_
+    bare+=$q
+  done
+  bare+=$rest
+}
 
 check_part() {
-  local part=$1 rest has_method=false msg words
+  local part=$1 msg words bare
   [[ $part == *pulls/*/merge* ]] && [[ $part =~ $rest_merge ]] && block "$merge_msg"
   if [[ $part == *--default-branch* ]] && [[ $part =~ $repo_edit ]]; then
     block "$gate_msg"
@@ -84,21 +113,16 @@ check_part() {
     msg=$gate_msg
   elif [[ $words == *repos/* ]] && [[ $words =~ $settings_path ]]; then
     msg=$settings_msg
-    part=$words
   else
     return 0
   fi
-  # A method that is not literally GET or HEAD counts as a write, so "$M" does.
-  rest=$part
-  while [[ $rest =~ $method_re ]]; do
-    has_method=true
-    [[ ${BASH_REMATCH[4]} =~ $read_method ]] || block "$msg"
-    rest=${rest#*"${BASH_REMATCH[0]}"}
-  done
-  # gh api sends a POST when it has fields or an input file and no method.
-  if ! $has_method && [[ $part =~ $gh_api ]] && [[ $part =~ $field_re ]]; then
-    block "$msg"
-  fi
+  # With the quotes gone, a field value such as 'body=-X GET' looks like a
+  # method. With quoted text gone, bash -c "..." hides one. A write in either
+  # reading blocks.
+  is_write "$words" && block "$msg"
+  bare_words "$part"
+  is_write "$bare" && block "$msg"
+  return 0
 }
 
 # Split into lines in memory: a here-string needs a temporary file in bash 3.2,
