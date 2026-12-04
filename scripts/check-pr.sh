@@ -28,9 +28,10 @@ title=$(sed -n 1p <<< "$text")
 # GitHub does not show HTML comments, so their text does not count. In fenced
 # code a comment marker is plain text. Both awk programs read fences the same
 # way: a fence closes only on a run of the same character, at least as long,
-# and a backtick run with another backtick after it is inline code. Text after a
-# comment that starts a line, or that ends on it, is not a heading or a fence on
-# GitHub, so a backslash goes before it.
+# and a backtick run with another backtick after it is inline code. GitHub
+# reads a line's structure with its comments in place, so on a line that a
+# comment touched, text gets a backslash in front unless the line was a
+# heading. Then removing the comment cannot make a heading or a fence.
 body=$(sed 1,2d <<< "$text" | awk '
   !hidden && /^ ? ? ?(```|~~~)/ {
     line = $0; sub(/^ */, "", line); c = substr(line, 1, 1); n = 0
@@ -41,16 +42,16 @@ body=$(sed 1,2d <<< "$text" | awk '
   }
   fc != "" { print; next }
   {
-    line = $0; out = ""; lead = hidden || line ~ /^ ? ? ?<!--/
+    line = $0; out = ""; cut = hidden; head = !hidden && line ~ /^ ? ? ?#+([[:space:]]|$)/
     while (1) {
       if (hidden) {
         i = index(line, "-->"); if (!i) { line = ""; break }
         line = substr(line, i + 3); hidden = 0
       }
       i = index(line, "<!--"); if (!i) { out = out line; break }
-      out = out substr(line, 1, i - 1); line = substr(line, i + 4); hidden = 1
+      out = out substr(line, 1, i - 1); line = substr(line, i + 4); hidden = cut = 1
     }
-    if (lead && out ~ /[^[:space:]]/) out = "\\" out
+    if (cut && !head && out ~ /[^[:space:]]/) out = "\\" out
     print out
   }')
 list=$(mktemp) || exit 2

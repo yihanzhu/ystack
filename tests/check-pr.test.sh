@@ -189,6 +189,12 @@ expect 'a heading after a comment on its line is no heading' 1 'a section headed
   < <(reviewed "$head_id" | swap "$heading" "<!-- note -->$heading")
 expect 'a heading on the line where a comment ends is no heading' 1 'a section headed' code \
   < <(reviewed "$head_id" | swap "$heading" "<!--\\nnote\\n-->$heading")
+expect 'a heading split by a comment is no heading' 1 'a section headed' code \
+  < <(reviewed "$head_id" | swap "$heading" '#<!-- note --># Review')
+expect 'a comment in a heading leaves the heading' 0 '' code \
+  < <(reviewed "$head_id" | swap "$heading" '## <!-- note -->Review')
+expect 'a heading inside a comment is no heading' 1 'a section headed' code \
+  < <(reviewed "$head_id" | swap "$heading" "<!--\\n## note --> $heading")
 expect 'a fence after a comment on its line opens no fence' 1 'The runtime reported' code \
   < <(reviewed "$head_id" | swap "$heading" "$heading\\n<!-- -->\`\`\`\\n## Other")
 expect 'a fence line with text after it does not close the fence' 0 '' code \
