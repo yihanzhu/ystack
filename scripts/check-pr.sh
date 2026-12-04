@@ -24,6 +24,21 @@ if ! text=$(cat -- "$file"); then
   echo "check-pr: cannot read $file." >&2
   exit 2
 fi
+title=$(sed -n 1p <<< "$text")
+# GitHub does not show HTML comments, so their text does not count.
+body=$(sed 1,2d <<< "$text" | awk '
+  {
+    line = $0; out = ""
+    while (1) {
+      if (hidden) {
+        i = index(line, "-->"); if (!i) { line = ""; break }
+        line = substr(line, i + 3); hidden = 0
+      }
+      i = index(line, "<!--"); if (!i) { out = out line; break }
+      out = out substr(line, 1, i - 1); line = substr(line, i + 4); hidden = 1
+    }
+    print out
+  }')
 list=$(mktemp) || exit 2
 trap 'rm -f "$list"' EXIT
 if ! git diff -z --no-renames --name-only "$base...$head" > "$list"; then
@@ -32,14 +47,17 @@ if ! git diff -z --no-renames --name-only "$base...$head" > "$list"; then
 fi
 failed=0
 
-if ! grep -qiE 'roadmap[: ]+(step[: ]+)?[0-9]|\(step [0-9]|no roadmap step fits' <<< "$text"; then
+step='roadmap step:? +[0-9]|roadmap: *step +[0-9]|no roadmap step fits'
+if ! grep -qiE "$step" <<< "$title"$'\n'"$body" && ! grep -qiE '\(step [0-9]' <<< "$title"; then
   echo 'check-pr: the PR text names no roadmap step. Write "Roadmap step N" in the'
   echo '  body, or write "No roadmap step fits." and say why.'
   failed=1
 fi
 
 # What counts as code for independent review. Renames count at both paths.
-first_code=
+# File names stay out of the output: this job runs beside the guard, which
+# keeps blocked terms in paths out of the public log.
+code=false
 while IFS= read -r -d '' path; do
   case $path in
     .github/* | .claude/* | .githooks/* | scripts/* | tests/*) ;;
@@ -47,14 +65,24 @@ while IFS= read -r -d '' path; do
     kit/*) ;;
     *) continue ;;
   esac
-  first_code=$path
+  code=true
   break
 done < "$list"
 
-if [ -n "$first_code" ]; then
-  # The section runs from its heading to the next heading of the same or a
-  # higher level, outside fenced code. A fence closes only on a run of the same
-  # character, at least as long.
+# Exits 2 on a Git error, so that an unreadable history fails the check.
+is_ancestor() {
+  git merge-base --is-ancestor "$1" "$2"
+  case $? in
+    0) return 0 ;;
+    1) return 1 ;;
+    *) echo "check-pr: cannot compare $1 with $2." >&2; exit 2 ;;
+  esac
+}
+
+if $code; then
+  # The section runs from a "## Review" or "## Independent review" heading to
+  # the next heading of level 1 or 2, outside fenced code. A fence closes only
+  # on a run of the same character, at least as long.
   section=$(awk '
     /^ ? ? ?(```|~~~)/ {
       line = $0; sub(/^ */, "", line); c = substr(line, 1, 1); n = 0
@@ -65,39 +93,48 @@ if [ -n "$first_code" ]; then
       next
     }
     fc == "" && /^ ? ? ?#+[[:space:]]/ {
-      h = $0; sub(/^ */, "", h); level = 0
-      while (substr(h, level + 1, 1) == "#") level++
-      if (in_s && level > section_level) { print; next }
-      in_s = tolower(h) ~ /^#+[[:space:]]+(independent[[:space:]]+)?review([^[:alnum:]]|$)/
-      if (in_s) section_level = level
+      h = tolower($0); sub(/^ */, "", h); sub(/[[:space:]]+$/, "", h)
+      if (h ~ /^##[[:space:]]+(independent[[:space:]]+)?review$/) { in_s = 1; next }
+      if (in_s && h ~ /^###/) { print; next }
+      in_s = 0
       next
     }
-    in_s' <<< "$text")
+    in_s' <<< "$body")
 
   missing=()
   [ -n "$section" ] || missing+=('a section headed "## Review"')
-  grep -qiE 'runtime report(ed|s)' <<< "$section" ||
-    missing+=('the reviewer model, as "The runtime reported ..."')
+  grep -qiE 'runtime report(ed|s)[^[:alnum:]]*[[:alnum:]]' <<< "$section" ||
+    missing+=('the reviewer model, as "The runtime reported MODEL."')
 
   # A reviewed commit is one that HEAD holds and BASE does not.
   reviewed=
   while IFS= read -r word; do
-    [[ $word =~ ^[0-9a-f]{7,40}$ ]] || continue
+    [[ $word =~ ^[0-9a-fA-F]{7,40}$ ]] || continue
     commit=$(git rev-parse -q --verify "$word^{commit}" 2> /dev/null) || continue
-    if git merge-base --is-ancestor "$commit" "$head" &&
-      ! git merge-base --is-ancestor "$commit" "$base"; then
+    if is_ancestor "$commit" "$head" && ! is_ancestor "$commit" "$base"; then
       reviewed=$commit
       break
     fi
   done < <(grep -oE '[[:alnum:]]+' <<< "$section")
   [ -n "$reviewed" ] || missing+=("the reviewed commit, one on this PR's branch")
 
-  grep -qi 'open findings' <<< "$section" ||
+  # "No open findings", text after "open findings" that does not end in a
+  # colon, or a later line that holds the list.
+  awk '
+    found && NF { ok = 1; exit }
+    !found && tolower($0) ~ /open findings/ {
+      line = tolower($0)
+      if (line ~ /no open findings/) { ok = 1; exit }
+      sub(/.*open findings/, "", line); sub(/[[:space:]]+$/, "", line)
+      if (line ~ /[[:alnum:]]/ && line !~ /:$/) { ok = 1; exit }
+      found = 1
+    }
+    END { exit !ok }' <<< "$section" ||
     missing+=('the open findings, or "No open findings."')
 
   if [ "${#missing[@]}" -gt 0 ]; then
-    echo "check-pr: this PR changes code ($first_code), so it needs an independent"
-    echo "  review by a model other than the author's. The PR body lacks:"
+    echo "check-pr: this PR changes code, so it needs an independent review by a"
+    echo "  model other than the author's. The PR body lacks:"
     printf '  - %s\n' "${missing[@]}"
     failed=1
   fi
