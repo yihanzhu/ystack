@@ -4,7 +4,8 @@ set -u
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 tool="$root/kit/skills/ystack-layer-pass/check-findings.sh"
-scratch=$(mktemp -d)
+scratch=$(mktemp -d) || { echo "not ok - mktemp -d failed" >&2; exit 1; }
+[ -n "$scratch" ] && [ -d "$scratch" ] || { echo "not ok - no scratch directory" >&2; exit 1; }
 trap 'rm -rf "$scratch"' EXIT
 failures=0
 
@@ -98,7 +99,13 @@ for id in X1 D0 D01 d1 D DD1 D1x D-1 "D 1" 1D; do
 done
 printf '### D1 no colon\n' > "$f"
 finding D2 >> "$f"
-expect "heading without a colon" 1 "bad ID" "$f"
+expect "heading with a bad ID and no colon" 1 "bad ID" "$f"
+for h in "### D1" "### D1:" "### D1:   "; do
+  { echo "$h"; finding D1 | tail -n +2; } > "$f"
+  expect "heading '$h' has no title" 1 "D1: the heading needs a colon and a title|bad ID" "$f"
+done
+{ echo "### D1:t"; finding D1 | tail -n +2; } > "$f"
+expect "title without a space after the colon" 0 "" "$f"
 { finding D1; finding C1; finding D1; } > "$f"
 expect "repeated ID" 1 "D1: ID repeats" "$f"
 { finding D1; finding D2 "Gap=-"; } > "$f"
@@ -132,24 +139,80 @@ finding D1 | sed 's/$/\r/' > "$f"
 expect "CRLF line ends" 0 "" "$f"
 
 # Cost.
-for v in "small" "medium" "large" "small." "medium, one new dependency: jq" "large - rewrite" "small: none"; do
+for v in "small" "medium" "large" "small." "medium, one new dependency: jq" "large - rewrite" "small: none" "small— none" "medium, x"; do
   finding D1 "Cost=$v" > "$f"
   expect "Cost '$v'" 0 "" "$f"
 done
-for v in "huge" "smaller" "Small" "tiny small" "none" "mediumish" "- small"; do
+for v in "huge" "smaller" "Small" "tiny small" "none" "mediumish" "- small" "small2" "small_x" "large9 - big" "small-ish" "medium0"; do
   finding D1 "Cost=$v" > "$f"
   expect "bad Cost '$v'" 1 "D1: Cost must start with small, medium or large" "$f"
 done
 
 # Recommendation.
-for v in "do" "do later" "do not" "do." "do not." "do later." "do. A reason." "do not. It adds no check." "do - a reason" "do not - a reason" "do later -x" "do — a reason" "do not — a reason" "do – a reason" "do not— reason"; do
+for v in "do" "do later" "do not" "do." "do not." "do later." "do. A reason." "do not. It adds no check." "do - a reason" "do not - a reason" "do later -x" "do — a reason" "do not — a reason" "do – a reason" "do not— reason" "do not - a reason"; do
   finding D1 "Recommendation=$v" > "$f"
   expect "Recommendation '$v'" 0 "" "$f"
 done
-for v in "maybe" "do nothing" "doing" "do, because" "do later-ish" "do notable" "do it" "Do" "do or do not" "later" "not" "do:"; do
+for v in "maybe" "do nothing" "doing" "do, because" "do later-ish" "do notable" "do it" "Do" "do or do not" "later" "not" "do:" "do- a reason" "do2" "do_it"; do
   finding D1 "Recommendation=$v" > "$f"
   expect "bad Recommendation '$v'" 1 "D1: Recommendation must be" "$f"
 done
+
+# Fenced code blocks hold no findings.
+for fence in '```text' '```' '~~~' '````'; do
+  { echo "$fence"; finding D1; echo "${fence%%[a-z]*}"; } > "$f"
+  expect "finding inside a $fence fence does not count" 1 "no findings" "$f"
+done
+{ echo '```text'; finding D1; echo '```'; finding D2; } > "$f"
+expect "a finding after a fence counts" 0 "" "$f"
+{ echo '```text'; finding D1; echo '```'; finding D1; } > "$f"
+expect "a fenced ID does not make a later one repeat" 0 "" "$f"
+{ finding D1 "Fix="; echo '```'; echo "code line"; echo '```'; } > "$f"
+expect "a fence does not fill an empty part" 1 "D1: empty part Fix" "$f"
+{ printf '````\n'; finding D1; printf '```\n'; finding D2; } > "$f"
+expect "a shorter fence does not close a longer one" 1 "no findings" "$f"
+{ printf '```\n'; finding D1; printf '~~~\n'; finding D2; } > "$f"
+expect "a fence of the other kind does not close a fence" 1 "no findings" "$f"
+{ printf '~~~\n'; finding D1; printf '~~~\n'; finding D2; } > "$f"
+expect "a tilde fence closes with tildes" 0 "" "$f"
+{ printf '```\n'; finding D1; } > "$f"
+expect "an unclosed fence hides the rest" 1 "no findings" "$f"
+
+# A list item at the left margin ends a part.
+for item in "- Unrelated item" "* Unrelated item" "+ Unrelated item" "1. Unrelated item" "2) Unrelated item"; do
+  { echo "### D1: t"; echo "- **Now**: n"; echo "- **Gap**: g"; echo "- **Fix**:"; echo "$item"; echo "- **Layer**: l"; echo "- **Cost**: small"; echo "- **Recommendation**: do"; } > "$f"
+  expect "empty Fix is not filled by '$item'" 1 "D1: empty part Fix" "$f"
+done
+{ echo "### D1: t"; echo "- **Now**: n"; echo "- **Gap**: g"; echo "- **Fix**:"; echo "- Unrelated item"; echo "  tail of the unrelated item"; echo "- **Layer**: l"; echo "- **Cost**: small"; echo "- **Recommendation**: do"; } > "$f"
+expect "an unrelated item and its tail do not fill an empty part" 1 "D1: empty part Fix" "$f"
+{ echo "### D1: t"; echo "- **Now**: n"; echo "- **Gap**: g"; echo "- **Fix**:"; echo "  - nested item"; echo "- **Layer**: l"; echo "- **Cost**: small"; echo "- **Recommendation**: do"; } > "$f"
+expect "an indented item continues a part" 0 "" "$f"
+
+# Failure of the parser or of temporary files must not certify a file.
+printf '# Only prose\n' > "$f"
+out=$(PATH=/nonexistent /bin/bash "$tool" "$f" 2>&1); got=$?
+if [ "$got" != 0 ] && ! printf '%s' "$out" | grep -q 'check-findings: ok'; then pass "missing awk is not certified"; else fail "missing awk is not certified (exit $got): $out"; fi
+finding D1 > "$f"
+out=$(PATH=/nonexistent /bin/bash "$tool" "$f" 2>&1); got=$?
+if [ "$got" != 0 ] && ! printf '%s' "$out" | grep -q 'check-findings: ok'; then pass "missing awk is not certified for a good file"; else fail "missing awk is not certified for a good file (exit $got): $out"; fi
+printf '# Only prose\n' > "$f"
+out=$(TMPDIR=/no-such-directory /bin/bash "$tool" "$f" 2>&1); got=$?
+if [ "$got" = 1 ] && printf '%s' "$out" | grep -q 'no findings'; then pass "no findings with unusable TMPDIR"; else fail "no findings with unusable TMPDIR (exit $got): $out"; fi
+out=$(TMPDIR=/no-such-directory /bin/bash "$tool" --help 2>&1); got=$?
+if { [ "$got" = 0 ] && printf '%s' "$out" | grep -q '### ID: title'; } || { [ "$got" != 0 ] && [ -n "$out" ]; }; then
+  pass "--help with unusable TMPDIR prints help or fails loudly"
+else
+  fail "--help with unusable TMPDIR (exit $got): $out"
+fi
+if ! "$tool" --help >&- 2> /dev/null; then pass "--help fails when it cannot write"; else fail "--help fails when it cannot write"; fi
+# The test script itself must stop when mktemp fails.
+if [ -z "${CHECK_FINDINGS_TEST_NESTED:-}" ]; then
+  mkdir "$scratch/failbin"
+  printf '#!/bin/sh\nexit 1\n' > "$scratch/failbin/mktemp"
+  chmod +x "$scratch/failbin/mktemp"
+  out=$(cd / && CHECK_FINDINGS_TEST_NESTED=1 PATH="$scratch/failbin:$PATH" /bin/bash "$root/tests/check-findings.test.sh" 2>&1); got=$?
+  if [ "$got" != 0 ] && [ ! -e /f.md ] && [ ! -e /repo ]; then pass "test stops when mktemp fails"; else fail "test stops when mktemp fails (exit $got)"; fi
+fi
 
 # Usage and unreadable files.
 expect "missing file" 2 "cannot read" "$scratch/nope.md"
@@ -187,9 +250,13 @@ expect "clean target, 7-character prefix" 0 "" "$f" --target "$repo" --base "${h
 expect "clean target, 12-character prefix" 0 "" "$f" --target "$repo" --base "${head:0:12}"
 upper=$(printf '%s' "$head" | tr 'a-f' 'A-F')
 expect "clean target, uppercase SHA" 0 "" "$f" --target "$repo" --base "$upper"
-expect "prefix of 6 characters is too short" 1 "7 to 40 hex" "$f" --target "$repo" --base "${head:0:6}"
-expect "base that is not hex" 1 "7 to 40 hex" "$f" --target "$repo" --base "zzzzzzzz"
-expect "base longer than 40 characters" 1 "7 to 40 hex" "$f" --target "$repo" --base "${head}0"
+expect "prefix of 6 characters is too short" 1 "7 to 64 hex" "$f" --target "$repo" --base "${head:0:6}"
+expect "base that is not hex" 1 "7 to 64 hex" "$f" --target "$repo" --base "zzzzzzzz"
+expect "base longer than 64 characters" 1 "7 to 64 hex" "$f" --target "$repo" --base "${head}${head}0"
+expect "empty target" 2 "not be empty|not empty" "$f" --target "" --base "$head"
+expect "empty base" 2 "not be empty|not empty" "$f" --target "$repo" --base ""
+(cd "$repo" && "$tool" "$f" --target "" --base "$head" > /dev/null 2>&1)
+if [ $? = 2 ]; then pass "empty target from inside the checkout"; else fail "empty target from inside the checkout"; fi
 other=$(printf '%s' "$head" | tr '0-9a-f' '1-9a-f0')
 expect "wrong base" 1 "not base" "$f" --target "$repo" --base "$other"
 expect "target that is not a work tree" 1 "not a git work tree" "$f" --target "$scratch/nope" --base "$head"
@@ -218,6 +285,30 @@ expect "deleted tracked file" 1 "must change no code" "$f" --target "$repo" --ba
 git -C "$repo" checkout -q -- a.txt
 mkdir "$repo/sub"
 expect "a sub-directory of a clean work tree" 0 "" "$f" --target "$repo/sub" --base "$head2"
+
+# The check must not write the index, even when file times changed.
+echo refresh > "$repo/a.txt"
+git -C "$repo" commit -q -am refresh
+head3=$(git -C "$repo" rev-parse HEAD)
+touch -t 202001010000 "$repo/a.txt"
+before=$(cksum < "$repo/.git/index")
+expect "target with a changed file time" 0 "" "$f" --target "$repo" --base "$head3"
+after=$(cksum < "$repo/.git/index")
+if [ "$before" = "$after" ]; then pass "the check does not write the index"; else fail "the check does not write the index"; fi
+
+# A 64-character SHA-256 HEAD is accepted.
+if git init -q --object-format=sha256 "$scratch/repo256" 2> /dev/null; then
+  git -C "$scratch/repo256" config user.email t@example.invalid
+  git -C "$scratch/repo256" config user.name t
+  echo one > "$scratch/repo256/a.txt"
+  git -C "$scratch/repo256" add a.txt
+  git -C "$scratch/repo256" commit -q -m one
+  h256=$(git -C "$scratch/repo256" rev-parse HEAD)
+  expect "SHA-256 full base" 0 "" "$f" --target "$scratch/repo256" --base "$h256"
+  expect "SHA-256 prefix base" 0 "" "$f" --target "$scratch/repo256" --base "${h256:0:10}"
+else
+  pass "SHA-256 repositories are not supported by this git (skipped)"
+fi
 
 # Both kinds of problem show together.
 printf '### D1: t\n' > "$f"

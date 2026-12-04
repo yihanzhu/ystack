@@ -33,20 +33,26 @@ start at the left margin:
   - **Recommendation**: do, do later or do not, then an optional reason.
   - **Owner decision**: optional; needed when no check can decide.
 
-A part may continue on the lines below it, up to the next blank line.
+A part may continue on the lines below it, up to the next blank line or the
+next list item at the left margin. Text inside a fenced code block (``` or
+~~~) is not Markdown structure: the check skips it, so a finding inside a
+fence does not count.
 
 It fails when:
   - an ID does not match the form, or an ID repeats;
   - a part is missing, empty or given twice;
-  - Cost does not start with the lowercase word small, medium or large;
+  - Cost does not start with the lowercase word small, medium or large, as a
+    whole word (small2 and small-ish fail);
   - Recommendation is not exactly do, do later or do not. A reason may follow
-    after a period or a dash, as in "do not. It adds no check.";
+    after a period, after an em or en dash, or after a hyphen with a space
+    before it, as in "do not. It adds no check." or "do - it is cheap";
+  - a heading has no colon or no title;
   - Owner decision is present and empty;
   - the file has no findings.
 
 With --target DIR --base SHA it also checks that the review changed no code.
 DIR must be a git work tree. Its HEAD must be SHA (full, or a prefix of 7 or
-more hex characters). "git status --porcelain --untracked-files=no" must
+more hex characters, up to 64). DIR and SHA must not be empty. "git status --porcelain --untracked-files=no" must
 print nothing.
 
 Exit 0: the file passes. Exit 1: it has problems. Exit 2: bad usage, or FILE
@@ -63,7 +69,7 @@ have_target=false
 have_base=false
 while [ $# -gt 0 ]; do
   case $1 in
-    -h | --help) usage; exit 0 ;;
+    -h | --help) usage || die "cannot print help"; exit 0 ;;
     --target) [ $# -ge 2 ] || die "--target needs a value"; target=$2; have_target=true; shift 2 ;;
     --base) [ $# -ge 2 ] || die "--base needs a value"; base=$2; have_base=true; shift 2 ;;
     -*) die "unknown option: $1" ;;
@@ -73,6 +79,9 @@ done
 [ -n "$file" ] || die "usage: check-findings.sh FILE [--target DIR --base SHA]"
 if [ "$have_target" != "$have_base" ]; then
   die "--target and --base go together"
+fi
+if [ "$have_target" = true ] && { [ -z "$target" ] || [ -z "$base" ]; }; then
+  die "--target and --base need a value that is not empty"
 fi
 { [ -f "$file" ] && [ -r "$file" ]; } || die "cannot read $file"
 
@@ -84,10 +93,9 @@ problem() { echo "check-findings: $1" >&2; problems=$((problems + 1)); }
 found=$(LC_ALL=C awk '
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function fail(msg) { print msg }
-function flush(   i, n, v, label) {
+function flush(   i, n, v) {
   if (!active) return
-  label = idok ? id : "heading at line " hline
-  for (i = 1; i <= 6; i++) {
+    for (i = 1; i <= 6; i++) {
     n = req[i]
     if (!(n in seen)) fail(label ": missing part " n)
     else if (trim(val[n]) == "") fail(label ": empty part " n)
@@ -95,7 +103,7 @@ function flush(   i, n, v, label) {
   if (("Owner decision" in seen) && trim(val["Owner decision"]) == "")
     fail(label ": empty part Owner decision")
   v = trim(val["Cost"])
-  if (v != "" && v !~ /^(small|medium|large)([^A-Za-z]|$)/)
+  if (v != "" && v !~ /^(small|medium|large)([ \t]|[.,;:]|\xe2\x80\x94|\xe2\x80\x93|$)/)
     fail(label ": Cost must start with small, medium or large")
   v = trim(val["Recommendation"])
   if (v != "" && v !~ /^(do later|do not|do)([ \t]*$|\..*|[ \t]+-.*|[ \t]*(\xe2\x80\x94|\xe2\x80\x93).*)/)
@@ -110,6 +118,23 @@ BEGIN {
 {
   line = $0
   sub(/\r$/, "", line)
+  if (fchar != "") {
+    if (match(line, /^ ? ? ?(```+|~~~+)[ \t]*$/)) {
+      f = line
+      sub(/^ +/, "", f)
+      sub(/[ \t]+$/, "", f)
+      if (substr(f, 1, 1) == fchar && length(f) >= flen) fchar = ""
+    }
+    next
+  }
+  if (match(line, /^ ? ? ?(```+|~~~+)/)) {
+    f = substr(line, RSTART, RLENGTH)
+    sub(/^ +/, "", f)
+    fchar = substr(f, 1, 1)
+    flen = length(f)
+    curpart = ""
+    next
+  }
   if (line ~ /^#+([ \t]|$)/) {
     flush()
     curpart = ""
@@ -118,15 +143,17 @@ BEGIN {
       sub(/^###[ \t]*/, "", rest)
       p = index(rest, ":")
       idtext = trim(p == 0 ? rest : substr(rest, 1, p - 1))
+      title = (p == 0) ? "" : trim(substr(rest, p + 1))
       active = 1
-      hline = NR
       split("", seen)
       split("", val)
       idok = (idtext ~ /^[DCVRP][1-9][0-9]*$/)
       id = idtext
+      label = idok ? id : "heading at line " NR
       if (!idok) fail("heading at line " NR ": bad ID \"" idtext "\"; use a layer letter D, C, V, R or P and a number from 1")
       else if (id in ids) fail(id ": ID repeats; first used at line " ids[id])
       else ids[id] = NR
+      if (idok && title == "") fail(id ": the heading needs a colon and a title, as in \"### " id ": title\"")
       count++
     }
     next
@@ -140,20 +167,29 @@ BEGIN {
     name = substr(s, 1, p - 1)
     curpart = ""
     if (name in known) {
-      if (name in seen) fail((idok ? id : "heading at line " hline) ": part " name " given twice")
+      if (name in seen) fail(label ": part " name " given twice")
       else { seen[name] = 1; val[name] = substr(s, p + 3); curpart = name }
     }
     next
   }
-  if (curpart != "") val[curpart] = val[curpart] " " line
+  if (curpart == "") next
+  # Another list item at the left margin ends the part. It is not a continuation.
+  if (line ~ /^([-*+]|[0-9]+[.)])[ \t]/) { curpart = ""; next }
+  val[curpart] = val[curpart] " " line
 }
 END {
   flush()
   if (count == 0) fail("no findings; a finding starts with a line \"### ID: title\"")
 }
 ' "$file")
+awk_status=$?
+if [ "$awk_status" -ne 0 ]; then
+  problem "the parser failed (exit $awk_status); the file is not checked"
+fi
 if [ -n "$found" ]; then
-  while IFS= read -r line; do problem "$line"; done <<< "$found"
+  # Count first. Then print through a pipe, which needs no temporary file.
+  problems=$((problems + $(printf '%s\n' "$found" | wc -l)))
+  printf '%s\n' "$found" | sed 's/^/check-findings: /' >&2
 fi
 
 if [ "$have_target" = true ]; then
@@ -163,14 +199,14 @@ if [ "$have_target" = true ]; then
     problem "target is not a git work tree: $target"
   elif ! head=$(git -C "$target" rev-parse --verify HEAD 2> /dev/null); then
     problem "target has no HEAD commit: $target"
-  elif ! printf '%s' "$base_lc" | grep -Eq '^[0-9a-f]{7,40}$'; then
-    problem "base must be 7 to 40 hex characters: $base"
+  elif ! printf '%s' "$base_lc" | grep -Eq '^[0-9a-f]{7,64}$'; then
+    problem "base must be 7 to 64 hex characters: $base"
   else
     case $head in
       "$base_lc"*) ;;
       *) problem "target HEAD is $head, not base $base" ;;
     esac
-    if ! changed=$(git -C "$target" status --porcelain --untracked-files=no 2>&1); then
+    if ! changed=$(git --no-optional-locks -C "$target" status --porcelain --untracked-files=no 2>&1); then
       problem "git status failed in $target"
     elif [ -n "$changed" ]; then
       problem "target has changes to tracked files; the review must change no code: $(printf '%s' "$changed" | head -n 3 | tr '\n' ';')"
