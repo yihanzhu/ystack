@@ -69,6 +69,12 @@ run_json() {
   jq -n --arg n "$1" --arg s "$2" --argjson c "$3" '{name: $n, status: $s, conclusion: $c}'
 }
 
+# Like run_json, with an id and an app id: $4 id, $5 app id.
+run_json_id() {
+  jq -n --arg n "$1" --arg s "$2" --argjson c "$3" --argjson i "$4" --argjson a "$5" \
+    '{id: $i, name: $n, status: $s, conclusion: $c, app: {id: $a}}'
+}
+
 # $1 login, $2 state, $3 commit id.
 review_json() {
   jq -n --arg l "$1" --arg s "$2" --arg c "$3" '{user: {login: $l}, state: $s, commit_id: $c}'
@@ -219,6 +225,22 @@ expect 'a check that needs action' 1 'a (action_required)'
 set_runs "$(run_json a in_progress '"success"')"
 good
 expect 'a run that is not complete fails' 1 'a (in_progress)'
+# A stale run is ignored only for a later completed run of the same name and app.
+set_runs "$(run_json_id Pages in_progress null 1 85)" "$(run_json_id Pages completed '"success"' 2 85)"
+good
+expect 'a stale run behind a later success passes' 0 ''
+set_runs "$(run_json_id Pages in_progress null 1 85)" "$(run_json_id Pages completed '"success"' 2 99)"
+good
+expect 'a later success of another app does not clear a run' 1 'Pages (in_progress)'
+set_runs "$(run_json_id Pages completed '"success"' 1 85)" "$(run_json_id Pages in_progress null 2 85)"
+good
+expect 'a rerun in progress blocks' 1 'Pages (in_progress)'
+set_runs "$(run_json_id Pages in_progress null 1 85)" "$(run_json_id Pages queued null 2 85)"
+good
+expect 'a later run that is not complete does not clear a run' 1 'Pages (in_progress)'
+set_runs "$(run_json_id Pages completed '"failure"' 1 85)" "$(run_json_id Pages completed '"success"' 2 85)"
+good
+expect 'a failed run blocks despite a later success' 1 'Pages (failure)'
 set_runs "$(run_json a completed '"neutral"')" "$(run_json b completed '"skipped"')" "$(run_json c completed '"success"')"
 good
 expect 'neutral, skipped and success pass' 0 ''

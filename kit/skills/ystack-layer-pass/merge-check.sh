@@ -93,6 +93,8 @@ head=$(lower "$head")
 [ -z "$reasons" ] || stop
 
 # filter=all keeps a failed run that a later run on the same commit replaced.
+# A run that is not completed is stale when a later completed run (higher id)
+# has the same name and app. Cloudflare Pages leaves such a run behind.
 runs=$(get_pages "repos/$repo/commits/$head/check-runs?filter=all&per_page=100" check_runs) || exit 2
 statuses=$(get_pages "repos/$repo/commits/$head/statuses?per_page=100") || exit 2
 
@@ -106,8 +108,14 @@ printf '%s' "$runs" | jq -e '. as $pages | [.[].check_runs[]] | length as $n
 # The pages go in on stdin: a large page must not hit the argument limit.
 bad=$(printf '%s\n%s\n' "$runs" "$statuses" | jq -n -r '
   input as $runs | input as $st
-  | ([$runs[].check_runs[]] | map({name, ok: (.status == "completed"
-      and (.conclusion | IN("success", "neutral", "skipped"))),
+  | ([$runs[].check_runs[]]) as $cr
+  | ($cr | map({name, ok: (
+      if .status == "completed" then (.conclusion | IN("success", "neutral", "skipped"))
+      else . as $x
+        | ($x.id | type) == "number" and ($x.app.id | type) == "number"
+          and any($cr[]; .name == $x.name and .app.id == $x.app.id
+            and .status == "completed" and (.id | type) == "number" and .id > $x.id)
+      end),
       what: (if .status == "completed" then .conclusion else .status end)})) as $r
   | ([$st[][]] | map({name: .context, ok: (.state == "success"), what: .state})) as $s
   | ($r + $s) as $all
