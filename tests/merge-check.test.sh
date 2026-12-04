@@ -1,0 +1,358 @@
+#!/bin/bash
+# Checks that the merge check passes a PR only when it is open, aimed at the
+# default branch of the repository, on the reviewed commit, green, not behind
+# main, and (with --approval) approved by another account. It must never
+# merge. A fake gh on PATH returns saved JSON.
+set -u
+
+root=$(git rev-parse --show-toplevel)
+script="$root/kit/skills/ystack-layer-pass/merge-check.sh"
+scratch=$(mktemp -d)
+trap 'rm -rf "${scratch:?}"' EXIT
+failures=0
+
+pass() { echo "ok - $1"; }
+fail() { echo "not ok - $1"; failures=$((failures + 1)); }
+
+# The fake gh answers "gh api [flags] ENDPOINT [--jq EXPR]" from a file named
+# after the endpoint (slashes become underscores, the query string is
+# dropped): NAME.json is the body, NAME.err makes the call fail. A file can
+# hold several JSON documents, like the pages of --paginate.
+mkdir -p "$scratch/bin"
+cat > "$scratch/bin/gh" <<'STUB'
+#!/bin/bash
+echo "$*" >> "$FIX/calls"
+[ "$1" = api ] || exit 9
+shift
+ep='' method=GET filter='' pages=''
+while [ $# -gt 0 ]; do
+  case $1 in
+    --method) method=$2; shift 2 ;;
+    --paginate) pages=1; shift ;;
+    --jq) filter=$2; shift 2 ;;
+    -*) echo "unexpected flag $1" >&2; exit 9 ;;
+    *) ep=$1; shift ;;
+  esac
+done
+[ "$method" = GET ] || exit 9
+key=$(printf '%s' "${ep%%\?*}" | tr '/' '_')
+if [ -f "$FIX/$key.err" ] || [ ! -f "$FIX/$key.json" ]; then
+  echo "gh: failed (HTTP 500)" >&2
+  exit 1
+fi
+# Without --paginate only the first page comes back.
+if [ -n "$filter" ]; then jq -r "$filter" "$FIX/$key.json"
+elif [ -n "$pages" ]; then cat "$FIX/$key.json"
+else jq -c -n 'input' "$FIX/$key.json"; fi
+STUB
+chmod +x "$scratch/bin/gh"
+
+R=repos_o_r
+SHA=abcdef0123456789abcdef0123456789abcdef01
+OLD=1111111111111111111111111111111111111111
+
+# $1 state, $2 base repo, $3 base ref, $4 head sha.
+pr_json() {
+  jq -n --arg state "$1" --arg repo "$2" --arg ref "$3" --arg sha "$4" \
+    '{state: $state, base: {ref: $ref, repo: {full_name: $repo}}, head: {sha: $sha}}'
+}
+
+# $1 name, $2 status, $3 conclusion (or null).
+run_json() {
+  jq -n --arg n "$1" --arg s "$2" --argjson c "$3" '{name: $n, status: $s, conclusion: $c}'
+}
+
+# $1 login, $2 state, $3 commit id.
+review_json() {
+  jq -n --arg l "$1" --arg s "$2" --arg c "$3" '{user: {login: $l}, state: $s, commit_id: $c}'
+}
+
+# Starts a case that passes: open PR, one green run, one green status, not
+# behind, an approval by another account on the head commit.
+setup() {
+  FIX="$scratch/fix-$1"
+  rm -rf "${FIX:?}"
+  mkdir -p "$FIX"
+  export FIX
+  pr_json open o/r main "$SHA" > "$FIX/${R}_pulls_7.json"
+  echo '{"default_branch":"main"}' > "$FIX/$R.json"
+  jq -n --argjson r "$(run_json build completed '"success"')" '{total_count: 1, check_runs: [$r]}' \
+    > "$FIX/${R}_commits_${SHA}_check-runs.json"
+  echo '{"state":"success","statuses":[{"context":"ci/x","state":"success"}]}' > "$FIX/${R}_commits_${SHA}_status.json"
+  echo '{"behind_by":0,"ahead_by":3}' > "$FIX/${R}_compare_main...${SHA}.json"
+  echo '{"login":"agent"}' > "$FIX/user.json"
+  jq -n --argjson a "$(review_json owner APPROVED "$SHA")" '[$a]' > "$FIX/${R}_pulls_7_reviews.json"
+}
+
+# Removes one fixture file of the current case.
+drop() { rm -f "${FIX:?}/$1"; }
+
+# Sets the check runs of the case. Arguments are run JSON objects.
+set_runs() {
+  jq -n '{check_runs: $ARGS.positional}' --jsonargs "$@" > "$FIX/${R}_commits_${SHA}_check-runs.json"
+}
+
+go() {
+  out=$(PATH="$scratch/bin:$PATH" "$script" "$@" 2> "$scratch/stderr")
+  rc=$?
+  errtext=$(cat "$scratch/stderr")
+}
+
+# $1 name, $2 expected exit, $3 text that stderr must hold (empty: none).
+expect() {
+  if [ "$rc" -ne "$2" ]; then
+    fail "$1: exit $rc, wanted $2"
+    printf '%s\n%s\n' "$out" "$errtext" | sed 's/^/    /'
+  elif [ "$2" -ne 0 ] && [ -n "$out" ]; then
+    fail "$1: stdout is not empty on failure: $out"
+  elif [ -n "$3" ] && ! printf '%s' "$errtext" | grep -q -F -- "$3"; then
+    fail "$1: stderr lacks: $3"
+    printf '%s\n' "$errtext" | sed 's/^/    /'
+  else
+    pass "$1"
+  fi
+}
+
+good() { go --repo o/r --pr 7 --reviewed "$SHA" "$@"; }
+
+# Success prints exactly one line.
+setup ok
+good
+if [ "$rc" -eq 0 ] && [ "$out" = "gh pr merge 7 --repo o/r --squash --match-head-commit $SHA" ] && [ -z "$errtext" ]; then
+  pass 'success prints the one merge command'
+else
+  fail "success prints the one merge command: rc=$rc out=$out err=$errtext"
+fi
+
+for method in merge rebase; do
+  good --method "$method"
+  if [ "$out" = "gh pr merge 7 --repo o/r --$method --match-head-commit $SHA" ]; then
+    pass "--method $method"
+  else
+    fail "--method $method: $out"
+  fi
+done
+
+# A prefix of 7 or more characters names the head commit. The command holds the full SHA.
+go --repo o/r --pr 7 --reviewed "${SHA:0:7}"
+expect_line() { if [ "$out" = "$2" ]; then pass "$1"; else fail "$1: $out $errtext"; fi; }
+expect_line 'a 7 character prefix' "gh pr merge 7 --repo o/r --squash --match-head-commit $SHA"
+go --repo o/r --pr 7 --reviewed "$(printf '%s' "${SHA:0:12}" | tr '[:lower:]' '[:upper:]')"
+expect 'an upper-case prefix' 0 ''
+go --repo o/r --pr 7 --reviewed "abcdef1"
+expect 'a prefix that differs' 1 'head moved since the review'
+go --repo o/r --pr 7 --reviewed "abcdef0123456789abcdef0123456789abcdef0"
+expect 'a longer prefix that differs from the head by its last digit' 0 ''
+
+# Head moved: only the SHA differs. The checks are not read.
+good_moved() { go --repo o/r --pr 7 --reviewed "$OLD"; }
+# The checks are not read when the head moved, so a missing check fixture is fine.
+drop "${R}_commits_${SHA}_check-runs.json"
+good_moved
+expect 'head moved' 1 'merge-check: head moved since the review'
+if [ "$(printf '%s\n' "$errtext" | wc -l | tr -d ' ')" -eq 1 ]; then pass 'head moved is the only reason'; else fail 'head moved is the only reason'; fi
+
+# A closed PR, a merged PR (the API says closed), another base repository, another base branch.
+setup closed
+pr_json closed o/r main "$SHA" > "$FIX/${R}_pulls_7.json"
+good
+expect 'closed PR' 1 'not open'
+setup other-repo
+pr_json open fork/r main "$SHA" > "$FIX/${R}_pulls_7.json"
+good
+expect 'PR into another repository' 1 'base repository is fork/r'
+pr_json open O/R main "$SHA" > "$FIX/${R}_pulls_7.json"
+good
+expect 'repository name in another case' 0 ''
+setup other-base
+pr_json open o/r release "$SHA" > "$FIX/${R}_pulls_7.json"
+good
+expect 'PR to another base' 1 'targets release, not main'
+# The default branch is read from the repository, not assumed to be main.
+echo '{"default_branch":"trunk"}' > "$FIX/$R.json"
+pr_json open o/r trunk "$SHA" > "$FIX/${R}_pulls_7.json"
+echo '{"behind_by":0}' > "$FIX/${R}_compare_trunk...${SHA}.json"
+good
+expect 'the default branch is trunk' 0 ''
+pr_json open o/r main "$SHA" > "$FIX/${R}_pulls_7.json"
+good
+expect 'a PR to main when the default branch is trunk' 1 'targets main, not trunk'
+# Two problems are both named.
+setup two
+pr_json closed o/r release "$OLD" > "$FIX/${R}_pulls_7.json"
+good
+expect 'closed and other base' 1 'not open'
+if printf '%s' "$errtext" | grep -q 'targets release'; then pass 'every reason is named'; else fail 'every reason is named'; fi
+
+# Checks.
+setup failing
+set_runs "$(run_json build completed '"success"')" "$(run_json lint completed '"failure"')"
+good
+expect 'a failing check' 1 'lint (failure)'
+if printf '%s' "$errtext" | grep -q 'build'; then fail 'a passing check is not named'; else pass 'a passing check is not named'; fi
+set_runs "$(run_json build completed '"success"')" "$(run_json deploy in_progress null)"
+good
+expect 'a pending check' 1 'deploy (in_progress)'
+set_runs "$(run_json build queued null)"
+good
+expect 'a queued check' 1 'build (queued)'
+set_runs "$(run_json a completed '"cancelled"')"
+good
+expect 'a cancelled check' 1 'a (cancelled)'
+set_runs "$(run_json a completed '"timed_out"')"
+good
+expect 'a timed out check' 1 'a (timed_out)'
+set_runs "$(run_json a completed '"action_required"')"
+good
+expect 'a check that needs action' 1 'a (action_required)'
+set_runs "$(run_json a in_progress '"success"')"
+good
+expect 'a run that is not complete fails' 1 'a (in_progress)'
+set_runs "$(run_json a completed '"neutral"')" "$(run_json b completed '"skipped"')" "$(run_json c completed '"success"')"
+good
+expect 'neutral, skipped and success pass' 0 ''
+# A failure on the second page of check runs.
+{
+  jq -n --argjson r "$(run_json a completed '"success"')" '{check_runs: [$r]}'
+  jq -n --argjson r "$(run_json b completed '"failure"')" '{check_runs: [$r]}'
+} > "$FIX/${R}_commits_${SHA}_check-runs.json"
+good
+expect 'a failure on the second page' 1 'b (failure)'
+
+# Commit statuses.
+setup statuses
+echo '{"statuses":[{"context":"ci/x","state":"failure"}]}' > "$FIX/${R}_commits_${SHA}_status.json"
+good
+expect 'a failing commit status' 1 'ci/x (failure)'
+echo '{"statuses":[{"context":"ci/y","state":"pending"}]}' > "$FIX/${R}_commits_${SHA}_status.json"
+good
+expect 'a pending commit status' 1 'ci/y (pending)'
+echo '{"statuses":[{"context":"ci/z","state":"error"}]}' > "$FIX/${R}_commits_${SHA}_status.json"
+good
+expect 'a commit status with an error' 1 'ci/z (error)'
+echo '{"statuses":[]}' > "$FIX/${R}_commits_${SHA}_status.json"
+good
+expect 'only check runs, all green' 0 ''
+set_runs
+echo '{"statuses":[{"context":"ci/x","state":"success"}]}' > "$FIX/${R}_commits_${SHA}_status.json"
+good
+expect 'only commit statuses, all green' 0 ''
+
+# No checks at all.
+setup nochecks
+set_runs
+echo '{"state":"pending","statuses":[]}' > "$FIX/${R}_commits_${SHA}_status.json"
+good
+expect 'no checks' 1 'no checks'
+
+# Main moved.
+setup moved
+echo '{"behind_by":2}' > "$FIX/${R}_compare_main...${SHA}.json"
+good
+expect 'main moved' 1 'main moved since the checks ran'
+# Ahead only is fine; the compare is of main with the head.
+echo '{"behind_by":0,"ahead_by":9}' > "$FIX/${R}_compare_main...${SHA}.json"
+good
+expect 'ahead of main' 0 ''
+
+# Approval. Without --approval the reviews are not read.
+setup approval
+drop "${R}_pulls_7_reviews.json"
+good
+expect 'no --approval: reviews are not read' 0 ''
+good --approval
+expect 'reviews cannot be read' 2 ''
+
+jq -n --argjson a "$(review_json owner APPROVED "$SHA")" '[$a]' > "$FIX/${R}_pulls_7_reviews.json"
+good --approval
+expect 'approved by another account on the head' 0 ''
+jq -n --argjson a "$(review_json agent APPROVED "$SHA")" '[$a]' > "$FIX/${R}_pulls_7_reviews.json"
+good --approval
+expect 'approval by the same account' 1 'agent'
+jq -n --argjson a "$(review_json Agent APPROVED "$SHA")" '[$a]' > "$FIX/${R}_pulls_7_reviews.json"
+good --approval
+expect 'approval by the same account in another case' 1 'account that gh uses'
+jq -n --argjson a "$(review_json owner APPROVED "$OLD")" '[$a]' > "$FIX/${R}_pulls_7_reviews.json"
+good --approval
+expect 'approval on an older commit' 1 'not on the head commit'
+jq -n --argjson a "$(review_json owner COMMENTED "$SHA")" '[$a]' > "$FIX/${R}_pulls_7_reviews.json"
+good --approval
+expect 'a comment is not an approval' 1 'no approving review'
+jq -n --argjson a "$(review_json owner DISMISSED "$SHA")" '[$a]' > "$FIX/${R}_pulls_7_reviews.json"
+good --approval
+expect 'a dismissed review is not an approval' 1 'no approving review'
+echo '[]' > "$FIX/${R}_pulls_7_reviews.json"
+good --approval
+expect 'no reviews' 1 'no approving review'
+# The latest approval counts: an old approval on the head, then a new one on a newer commit by the agent.
+jq -n --argjson a "$(review_json owner APPROVED "$OLD")" --argjson b "$(review_json owner APPROVED "$SHA")" '[$a, $b]' \
+  > "$FIX/${R}_pulls_7_reviews.json"
+good --approval
+expect 'the latest approval is on the head' 0 ''
+jq -n --argjson a "$(review_json owner APPROVED "$SHA")" --argjson b "$(review_json owner APPROVED "$OLD")" '[$a, $b]' \
+  > "$FIX/${R}_pulls_7_reviews.json"
+good --approval
+expect 'the latest approval is on an older commit' 1 'not on the head commit'
+# Reviews on a second page.
+{
+  jq -n --argjson a "$(review_json owner COMMENTED "$SHA")" '[$a]'
+  jq -n --argjson a "$(review_json owner APPROVED "$SHA")" '[$a]'
+} > "$FIX/${R}_pulls_7_reviews.json"
+good --approval
+expect 'an approval on the second page' 0 ''
+drop user.json
+good --approval
+expect 'the account of gh cannot be read' 2 ''
+
+# Read failures exit 2.
+setup readfail
+drop "${R}_pulls_7.json"
+good
+expect 'PR cannot be read' 2 'cannot read'
+setup readfail2
+drop "$R.json"
+good
+expect 'repository cannot be read' 2 'cannot read'
+setup readfail2b
+echo '{}' > "$FIX/$R.json"
+good
+expect 'repository shows no default branch' 2 'cannot read'
+setup readfail3
+drop "${R}_commits_${SHA}_check-runs.json"
+good
+expect 'check runs cannot be read' 2 'cannot read'
+setup readfail4
+drop "${R}_commits_${SHA}_status.json"
+good
+expect 'commit statuses cannot be read' 2 'cannot read'
+setup readfail5
+drop "${R}_compare_main...${SHA}.json"
+good
+expect 'compare cannot be read' 2 'cannot read'
+echo '{}' > "$FIX/${R}_compare_main...${SHA}.json"
+good
+expect 'compare shows no behind_by' 2 'cannot read'
+setup readfail6
+echo '{"state":"open"}' > "$FIX/${R}_pulls_7.json"
+good
+expect 'PR shows no head' 2 'cannot read'
+
+# The script never merges and never writes: every call is a GET of the api.
+if grep -q . "$FIX/calls" && ! cat "$scratch"/fix-*/calls | grep -v '^api --method GET ' | grep -q . \
+  && ! cat "$scratch"/fix-*/calls | grep -q 'merge'; then
+  pass 'every call is gh api --method GET and none merges'
+else
+  fail 'every call is gh api --method GET and none merges'
+fi
+
+# Bad arguments.
+setup args
+for args in '' '--repo o/r --pr 7' '--repo o --pr 7 --reviewed abcdef1' '--repo o/r --pr x --reviewed abcdef1' \
+  '--repo o/r --pr 0 --reviewed abcdef1' '--repo o/r --pr 7 --reviewed abcde' '--repo o/r --pr 7 --reviewed zzzzzzz' \
+  '--repo o/r --pr 7 --reviewed abcdef1 --method fast' "--repo o/r --pr 7 --reviewed ${SHA}0" '--repo o/r --pr 7 --bogus'; do
+  # shellcheck disable=SC2086
+  go $args
+  expect "bad arguments: ${args:-none}" 2 'usage: merge-check.sh'
+done
+
+[ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
