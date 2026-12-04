@@ -68,7 +68,8 @@ read_method="^[\"']?([Gg][Ee][Tt]|[Hh][Ee][Aa][Dd])[\"']?\$"
 field_re="(^|[[:space:]])(-[A-Za-z]*[fF]|--field|--raw-field|--input)"
 gh_api='gh[[:space:]]+api'
 # gh reads the word after one of these options as its value, never as a method.
-# Grouped short flags count too, as in -iH.
+# Grouped short flags count too, as in -iH. A value can look like an option, so
+# only a read method is skipped there: any other method still counts as a write.
 value_opt="(^|[[:space:]])(-[A-Za-z]*[HqtpfF]|--header|--hostname|--input|--jq|--template|--preview|--cache|--field|--raw-field)\$"
 # The text up to the next quoted string, and that string, read from the left.
 next_quote="^([^\"']*)(\"([^\"\\\\]|\\\\.)*\"|'[^']*')"
@@ -82,10 +83,11 @@ is_write() {
     match=${BASH_REMATCH[0]}
     value=${BASH_REMATCH[4]}
     before=${rest%%"$match"*}
+    before=${before%"${before##*[![:space:]]}"}
     rest=${rest#*"$match"}
+    [[ $value =~ $read_method ]] || return 0
     [[ $before =~ $value_opt ]] && continue
     has_method=true
-    [[ $value =~ $read_method ]] || return 0
   done
   ! $has_method && [[ $1 =~ $gh_api ]] && [[ $1 =~ $field_re ]]
 }
