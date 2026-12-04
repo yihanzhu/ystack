@@ -121,6 +121,8 @@ expect 'a review without the reported model fails' 1 'The runtime reported' code
   < <(reviewed "$head_id" | swap "$reviewer" 'Codex looked.')
 expect 'a reported model with no name fails' 1 'The runtime reported' code \
   < <(reviewed "$head_id" | swap "$reviewer" 'The runtime reported.')
+expect '"reportedly" is not "reported"' 1 'The runtime reported' code \
+  < <(reviewed "$head_id" | swap "$reviewer" 'The runtime reportedly failed.')
 expect 'a review without open findings fails' 1 'the open findings' code \
   < <(reviewed "$head_id" | swap "$findings" 'Done.')
 expect '"Open findings:" with no list fails' 1 'the open findings' code \
@@ -149,6 +151,17 @@ expect 'a title is not the heading' 1 'a section headed' code \
   < <(reviewed "$head_id" | swap "$heading" '' | swap 'Title' '## Review')
 expect 'a section in an HTML comment does not count' 1 'a section headed' code \
   < <(reviewed "$head_id" | swap "$heading" "<!--\\n$heading" | swap "$findings" "$findings\\n-->")
+expect 'a comment marker in fenced code hides nothing' 0 '' code \
+  < <(reviewed "$head_id" | swap "$heading" "\`\`\`html\\n<!--\\n\`\`\`\\n\\n$heading")
+expect 'a fence marker in a comment opens no fence' 0 '' code \
+  < <(reviewed "$head_id" | swap "$heading" "<!--\\n\`\`\`\\n-->\\n\\n$heading")
+expect 'a comment after a closed fence still hides' 1 'a section headed' code \
+  < <(reviewed "$head_id" | swap "$heading" "\`\`\`\\ncode\\n\`\`\`\\n<!--\\n$heading" |
+    swap "$findings" "$findings\\n-->")
+expect 'a shorter fence leaves a comment marker as text' 0 '' code \
+  < <(reviewed "$head_id" | swap "$heading" "\`\`\`\`\\n\`\`\`\\n<!--\\n\`\`\`\`\\n$heading")
+expect 'a fence of the other character leaves a comment marker as text' 0 '' code \
+  < <(reviewed "$head_id" | swap "$heading" "\`\`\`\\n~~~\\n<!--\\n\`\`\`\\n$heading")
 expect 'text after a comment on its line counts' 0 '' code \
   < <(reviewed "$head_id" | swap "$reviewer" "<!-- note --> $reviewer")
 expect 'a deeper heading stays in the section' 0 '' code \

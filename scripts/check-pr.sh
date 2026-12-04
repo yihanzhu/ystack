@@ -25,8 +25,18 @@ if ! text=$(cat -- "$file"); then
   exit 2
 fi
 title=$(sed -n 1p <<< "$text")
-# GitHub does not show HTML comments, so their text does not count.
+# GitHub does not show HTML comments, so their text does not count. In fenced
+# code a comment marker is plain text.
 body=$(sed 1,2d <<< "$text" | awk '
+  !hidden && /^ ? ? ?(```|~~~)/ {
+    line = $0; sub(/^ */, "", line); c = substr(line, 1, 1); n = 0
+    while (substr(line, n + 1, 1) == c) n++
+    if (fc == "") { fc = c; fn = n }
+    else if (c == fc && n >= fn && substr(line, n + 1) ~ /^[[:space:]]*$/) fc = ""
+    print
+    next
+  }
+  fc != "" { print; next }
   {
     line = $0; out = ""
     while (1) {
@@ -103,7 +113,7 @@ if $code; then
 
   missing=()
   [ -n "$section" ] || missing+=('a section headed "## Review"')
-  grep -qiE 'runtime report(ed|s)[^[:alnum:]]*[[:alnum:]]' <<< "$section" ||
+  grep -qiE 'runtime report(ed|s)[^[:alnum:]]+[[:alnum:]]' <<< "$section" ||
     missing+=('the reviewer model, as "The runtime reported MODEL."')
 
   # A reviewed commit is one that HEAD holds and BASE does not.
