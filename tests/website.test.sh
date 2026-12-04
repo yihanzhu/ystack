@@ -37,6 +37,11 @@ bad_links() {
   done
 }
 
+# meta_line KEY LINE FILE: exactly one line holds KEY, and it is LINE.
+meta_line() {
+  [ "$(grep -Fc "$1" "$3")" -eq 1 ] && grep -F "$1" "$3" | sed 's/^[[:space:]]*//' | grep -Fxq "$2"
+}
+
 # Run all rules on the folder $1. Set $failures to the number of broken rules.
 run_checks() {
   local site="$1" html="$1/index.html" css="$1/styles.css" png="$1/og.png"
@@ -44,6 +49,10 @@ run_checks() {
 
   got="$(find "$site" -mindepth 1 -maxdepth 1 -exec basename {} \; | LC_ALL=C sort | tr '\n' ' ')"
   if [ "$got" = "$want" ]; then r=0; else r=1; fi
+  # Each name must be a plain file: a directory or link of that name fails.
+  for f in $want; do
+    if [ -f "$site/$f" ] && [ ! -L "$site/$f" ]; then :; else r=1; fi
+  done
   check "website/ holds only the five known files" $r
   if [ "$site" = "$root/website" ]; then
     got="$(git -C "$root" ls-files website/ | tr '\n' ' ')"
@@ -61,18 +70,15 @@ run_checks() {
   if [ -z "$bad" ]; then r=0; else r=1; fi
   check "every <link> is one whole tag with one allowed href" $r
 
-  # url(#id) points inside the page (an SVG gradient). Any other url( fails.
-  if ! cat "$html" "$css" | sed 's/[uU][rR][lL]([[:space:]]*#//g' | grep -Eiq '@import|url\('; then r=0; else r=1; fi
-  check "no @import and no url( except url(#id)" $r
+  # The page keeps one SVG gradient reference. The CSS may hold no url( at all.
+  if ! { sed 's/url(#brandEmber)//g' "$html"; cat "$css" 2>/dev/null; } | grep -Eiq '@import|url\('; then r=0; else r=1; fi
+  check "no @import and no url( except the page gradient" $r
 
   m=0
-  for line in \
-    '<meta property="og:image" content="https://ystack.yihanzhu.com/og.png" />' \
-    '<meta name="twitter:image" content="https://ystack.yihanzhu.com/og.png" />' \
-    '<meta property="og:image:width" content="1200" />' \
-    '<meta property="og:image:height" content="630" />'; do
-    grep -Fq "$line" "$html" || m=1
-  done
+  meta_line 'og:image"' '<meta property="og:image" content="https://ystack.yihanzhu.com/og.png" />' "$html" || m=1
+  meta_line 'twitter:image"' '<meta name="twitter:image" content="https://ystack.yihanzhu.com/og.png" />' "$html" || m=1
+  meta_line 'og:image:width"' '<meta property="og:image:width" content="1200" />' "$html" || m=1
+  meta_line 'og:image:height"' '<meta property="og:image:height" content="630" />' "$html" || m=1
   check "social meta tags name og.png at 1200x630" $m
 
   hdr="$(head -c 24 "$png" | od -An -tu1 | tr -s ' \n' ' ')"
@@ -84,7 +90,7 @@ run_checks "${WEBSITE_DIR:-$root/website}"
 
 # Self-test: break one rule at a time in a copy. Each copy must fail.
 if [ -z "${WEBSITE_DIR:-}" ]; then
-  tmp="$(mktemp -d)"
+  tmp="$(mktemp -d)" || exit 1
   trap 'rm -rf "$tmp"' EXIT
 
   mutant() {
@@ -108,6 +114,11 @@ if [ -z "${WEBSITE_DIR:-}" ]; then
   mutant "@import" 'echo "@import \"x.css\";" >> styles.css'
   mutant "other og:image URL" 'sed "s#og:image\" content=\"https://ystack.yihanzhu.com/og.png#og:image\" content=\"https://x.example/og.png#" index.html > i && mv i index.html'
   mutant "og:image:width 1201" 'sed "s/\"1200\"/\"1201\"/" index.html > i && mv i index.html'
+  mutant "commented og:image" 'sed "s#^ *\(<meta property=\"og:image\" .*\)\$#<!-- \\1 -->#" index.html > i && mv i index.html'
+  mutant "conflicting og:image" 'sed "s#^\( *\)\(<meta property=\"og:image\" .*\)\$#\\1<meta property=\"og:image\" content=\"https://x.example/o.png\" />\n\\1\\2#" index.html > i && mv i index.html'
+  mutant "css url(#id)" 'echo "a{fill:url(#accent)}" >> styles.css'
+  mutant "styles.css as directory" 'rm styles.css && mkdir styles.css && echo "a{}" > styles.css/main.css'
+  mutant "styles.css as symlink" 'cp styles.css ../s.css && rm styles.css && ln -s ../s.css styles.css'
   mutant "non-PNG og.png" 'echo hello > og.png'
   mutant "other IHDR width" 'printf "\001" | dd of=og.png bs=1 seek=19 conv=notrunc 2>/dev/null'
 fi
