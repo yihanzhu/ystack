@@ -52,14 +52,19 @@ while IFS= read -r dir; do
 done < <(find -L kit/skills -mindepth 1 -maxdepth 1 -type d | sort)
 [ "$skills" -gt 0 ] || fail 'kit/skills holds at least one skill'
 
-# A session ID has the shape of a UUID. Skills are public and travel to every
-# machine, so they hold none.
-hits=$(git grep --untracked --no-exclude-standard -lE \
-  '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}' -- kit/skills)
+# A session ID has the shape of a UUID. Skills are public, and the installer
+# links each folder as it is on disk, so no file there holds one. find -L
+# follows a linked skill folder; grep -R does not on macOS.
+skill_files=()
+while IFS= read -r file; do
+  skill_files+=("$file")
+done < <(find -L kit/skills -type f)
+hits=$(grep -lE '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}' \
+  /dev/null ${skill_files[@]+"${skill_files[@]}"})
 case $? in
   0) fail 'kit/skills holds no session IDs' "${hits//$'\n'/ }" ;;
   1) pass 'kit/skills holds no session IDs' ;;
-  *) fail 'kit/skills holds no session IDs' 'git grep failed' ;;
+  *) fail 'kit/skills holds no session IDs' 'grep failed' ;;
 esac
 
 # Each repo path that the agent docs name, outside fenced code, exists. A link
@@ -75,7 +80,15 @@ missing=()
 for doc in AGENTS.md README.md kit/skills/README.md; do
   [ -f "$doc" ] || { missing+=("$doc itself"); continue; }
   dir=$(dirname "$doc")
-  text=$(awk '/^ {0,3}(```|~~~)/ { fenced = !fenced; next } !fenced' "$doc") || missing+=("$doc: unreadable")
+  # A fence closes only on a run of the same character, at least as long.
+  text=$(awk '
+    /^ ? ? ?(```|~~~)/ {
+      line = $0; sub(/^ */, "", line); c = substr(line, 1, 1); n = 0
+      while (substr(line, n + 1, 1) == c) n++
+      if (fc == "") { fc = c; fn = n; next }
+      if (c == fc && n >= fn && substr(line, n + 1) ~ /^[[:space:]]*$/) { fc = ""; next }
+    }
+    fc == ""' "$doc") || missing+=("$doc: unreadable")
   while IFS= read -r ref; do
     case $ref in
       '`'*) code=true; ref=${ref#\`}; ref=${ref%\`} ;;
