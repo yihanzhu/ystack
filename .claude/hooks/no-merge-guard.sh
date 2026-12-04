@@ -36,12 +36,12 @@ settings_msg="no changes to Actions secrets or variables, or to repository setti
 
 graphql_merge='mergePullRequest|enablePullRequestAutoMerge'
 graphql_gate='(create|update|delete)(RepositoryRuleset|BranchProtectionRule)'
-graphql_settings='(update|archive|unarchive)Repository([^[:alnum:]_]|$)'
+graphql_settings='(update|archive|unarchive)Repository[[:space:]]*[(]'
 [[ $joined =~ $graphql_merge ]] && block "$merge_msg"
 if [[ $joined == *graphql* ]] && [[ $joined =~ $graphql_gate ]]; then
   block "$gate_msg"
 fi
-if [[ $joined == *graphql* ]] && [[ $joined =~ $graphql_settings ]]; then
+if [[ $joined == *graphql* ]] && [[ $joined == *mutation* ]] && [[ $joined =~ $graphql_settings ]]; then
   block "$settings_msg"
 fi
 
@@ -51,17 +51,23 @@ push_main="git${flags}[[:space:]]+push[^|;&]*[[:space:]:+\"'](refs/heads/)?main(
 pr_merge="gh${flags}[[:space:]]+pr${flags}[[:space:]]+[\"']?merge([^[:alnum:]_-]|\$)"
 repo_edit="gh${flags}[[:space:]]+repo${flags}[[:space:]]+edit([^[:alnum:]_-]|\$)"
 # gh subcommands that only change settings. Reads such as gh secret list pass.
+# It reads the command after quoted_words below, so a quoted word counts.
 settings_cmd="gh${flags}[[:space:]]+(secret${flags}[[:space:]]+(set|delete|remove)|variable${flags}[[:space:]]+(set|delete|remove)|repo${flags}[[:space:]]+(edit|rename|archive|unarchive|delete))([^[:alnum:]_-]|\$)"
+help_flag="(^|[[:space:]])(--help|-h)([[:space:]]|\$)"
 
 # One command: quoted strings, escaped characters, and other characters up to
 # |, ; or &.
 part_re="^(\"([^\"\\\\]|\\\\.)*\"|'[^']*'|\\\\.|[^|;&\"'\\\\])*"
 # The PR number may be a word, a variable or a command substitution.
 rest_merge="pulls/([^/[:space:]]+|\\\$\\([^)]*\\)|\`[^\`]*\`)/merge([^[:alnum:]_-]|\$)"
-gate_path="/rulesets([^[:alnum:]_-]|\$)|branches/[^/[:space:]]+/(protection|rename)|default_branch"
-# The repository itself (its settings), and the paths under it that hold
+gate_path="/rulesets([^[:alnum:]_-]|\$)|branches/[^/[:space:]]+/(protection|rename([^[:alnum:]_.-]|\$))|default_branch"
+# The repository itself (its settings), and the paths right under it that hold
 # settings, secrets, variables or access.
-settings_path="(^|[[:space:]\"'/])repos/[^/[:space:]\"']+/[^/[:space:]\"'?]+/?([[:space:]\"'?]|\$)|/(actions/(secrets|variables|permissions)|environments|collaborators|hooks|keys|pages|autolinks|vulnerability-alerts|automated-security-fixes|private-vulnerability-reporting)([^[:alnum:]_-]|\$)"
+settings_path="(^|[[:space:]/])repos/[^/[:space:]]+/[^/[:space:]?]+(/(actions/(secrets|variables|permissions)|environments|collaborators|hooks|keys|pages|autolinks|vulnerability-alerts|automated-security-fixes|private-vulnerability-reporting)([/?[:space:]]|\$)|/?([?[:space:]]|\$))"
+# A quoted string. Bash passes "repo" or 'repo' to gh as the word repo, so a
+# quoted word counts as that word. Text with spaces, such as a PR title, a
+# comment body or a jq filter, is never a path or a subcommand.
+quoted_re="\"([^\"\\\\]|\\\\.)*\"|'[^']*'"
 # Grouped short flags count too, as in -iX or -if. The value ends at a space,
 # a closing parenthesis, a backquote or a redirection.
 method_re="(^|[[:space:]])(-[A-Za-z]*X|--method|--request)([[:space:]]+|=)?([^[:space:])\`<>]*)"
@@ -69,17 +75,36 @@ read_method="^[\"']?([Gg][Ee][Tt]|[Hh][Ee][Aa][Dd])[\"']?\$"
 field_re="(^|[[:space:]])(-[A-Za-z]*[fF]|--field|--raw-field|--input)"
 gh_api='gh[[:space:]]+api'
 
+# Sets words to part $1 with each quoted string replaced: a quoted word by the
+# word, text with spaces by _. A variable, not output, so no subshell runs.
+quoted_words() {
+  local rest=$1 out='' q inner
+  while [[ $rest =~ $quoted_re ]]; do
+    q=${BASH_REMATCH[0]}
+    inner=${q:1:${#q}-2}
+    [[ $inner =~ [[:space:]] ]] && inner=_
+    out+=${rest%%"$q"*}$inner
+    rest=${rest#*"$q"}
+  done
+  words=$out$rest
+}
+
 check_part() {
-  local part=$1 rest has_method=false msg
+  local part=$1 rest has_method=false msg words=
   [[ $part == *pulls/*/merge* ]] && [[ $part =~ $rest_merge ]] && block "$merge_msg"
   if [[ $part == *--default-branch* ]] && [[ $part =~ $repo_edit ]]; then
     block "$gate_msg"
   fi
-  [[ $part == *gh* ]] && [[ $part =~ $settings_cmd ]] && block "$settings_msg"
   if [[ $part =~ $gate_path ]]; then
     msg=$gate_msg
-  elif [[ $part == *repos/* ]] && [[ $part =~ $settings_path ]]; then
+  elif [[ $part == *gh* || $part == *repos/* ]]; then
+    quoted_words "$part"
+    if [[ $words =~ $settings_cmd ]] && ! [[ $words =~ $help_flag ]]; then
+      block "$settings_msg"
+    fi
+    [[ $words == *repos/* ]] && [[ $words =~ $settings_path ]] || return 0
     msg=$settings_msg
+    part=$words
   else
     return 0
   fi
