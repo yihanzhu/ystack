@@ -399,7 +399,7 @@ expect "a comment over two lines makes the part empty" 1 "D1: empty part Fix" "$
 expect "a comment with a blank line inside makes the part empty" 1 "D1: empty part Fix" "$f"
 { echo "### D1: t"; echo "- **Now**: n"; echo "- **Gap**: g"; echo "- **Fix**: real <!-- TODO"; echo; echo "  more"; echo "  -->"; echo "- **Layer**: l"; echo "- **Cost**: small"; echo "- **Recommendation**: do"; } > "$f"
 expect "text before a multiline comment still fills the part" 0 "" "$f"
-{ echo "### D1: t"; echo "- **Now**: n"; echo "- **Gap**: g"; echo "- **Fix**: x"; echo "  <!-- open"; echo; echo "- **Gap**: duplicate inside the comment"; echo "  -->"; echo "- **Layer**: l"; echo "- **Cost**: small"; echo "- **Recommendation**: do"; } > "$f"
+{ echo "### D1: t"; echo "- **Now**: n"; echo "- **Gap**: g"; echo "- **Fix**: x"; echo "  more <!-- open"; echo; echo "- **Gap**: duplicate inside the comment"; echo "  -->"; echo "- **Layer**: l"; echo "- **Cost**: small"; echo "- **Recommendation**: do"; } > "$f"
 expect "a continuation line can open a multiline comment" 0 "" "$f"
 { echo "### D1: t"; echo "- **Now**: n"; echo "- **Gap**: g"; echo "- **Fix**: f"; echo "> quote"; echo "- **Layer**: l"; echo "- **Cost**: small"; echo "- **Recommendation**: do"; } > "$f"
 expect "a block quote after a filled part leaves it filled" 0 "" "$f"
