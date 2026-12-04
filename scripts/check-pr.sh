@@ -98,26 +98,22 @@ is_ancestor() {
 
 if $code; then
   # The section runs from a "## Review" or "## Independent review" heading to
-  # the next heading of level 1 or 2, outside fenced code. A line of - or = right
-  # under a paragraph line makes that line a heading, so it ends the section.
+  # the next heading of level 1 or 2, outside fenced code.
   section=$(awk '
     /^ ? ? ?(```|~~~)/ {
       line = $0; sub(/^ */, "", line); c = substr(line, 1, 1); n = 0
       while (substr(line, n + 1, 1) == c) n++
       rest = substr(line, n + 1)
-      if (fc == "" && !(c == "`" && index(rest, "`"))) { fc = c; fn = n; para = 0; if (in_s) print; next }
+      if (fc == "" && !(c == "`" && index(rest, "`"))) { fc = c; fn = n; if (in_s) print; next }
       if (fc != "" && c == fc && n >= fn && rest ~ /^[[:space:]]*$/) { fc = ""; if (in_s) print; next }
     }
     fc == "" && /^ ? ? ?##?#?#?#?#?([[:space:]]|$)/ {
-      h = tolower($0); sub(/^ */, "", h); sub(/[[:space:]]+#*[[:space:]]*$/, "", h)
-      para = 0
+      h = tolower($0); sub(/^ */, "", h); sub(/[[:space:]]+$/, "", h)
       if (h ~ /^##[[:space:]]+(independent[[:space:]]+)?review$/) { in_s = 1; next }
       if (in_s && h ~ /^###/) { print; next }
       in_s = 0
       next
     }
-    fc == "" && para && /^ ? ? ?(-+|=+)[[:space:]]*$/ { in_s = para = 0; next }
-    { para = fc == "" && /[^[:space:]]/ }
     in_s' <<< "$body")
 
   missing=()

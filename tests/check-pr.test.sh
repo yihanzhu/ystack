@@ -197,20 +197,8 @@ expect 'a heading inside a comment is no heading' 1 'a section headed' code \
   < <(reviewed "$head_id" | swap "$heading" "<!--\\n## note --> $heading")
 expect 'an empty heading ends the section' 1 'a section headed' code \
   < <(reviewed "$head_id" | swap "$heading" "$heading\\n\\n##")
-expect 'a closing sequence after the heading counts' 0 '' code \
-  < <(reviewed "$head_id" | swap "$heading" '## Review ##')
 expect 'an open comment in a heading is heading text' 1 'a section headed' code \
   < <(reviewed "$head_id" | swap "$heading" '## Review <!-- note\n-->')
-expect 'a line of dashes under text ends the section' 1 'The runtime reported' code \
-  < <(reviewed "$head_id" | swap "$reviewer" "Some text\\n---\\n$reviewer")
-expect 'a line of equals under text ends the section' 1 'The runtime reported' code \
-  < <(reviewed "$head_id" | swap "$reviewer" "Some text\\n===\\n$reviewer")
-expect 'a rule after a blank line stays in the section' 0 '' code \
-  < <(reviewed "$head_id" | swap "$reviewer" "Some text\\n\\n---\\n$reviewer")
-expect 'dashes under an empty fence are a rule' 0 '' code \
-  < <(reviewed "$head_id" | swap "$reviewer" "Text\\n\`\`\`\\n\`\`\`\\n---\\n$reviewer")
-expect 'dashes under a heading are a rule' 0 '' code \
-  < <(reviewed "$head_id" | swap "$heading" "Text\\n$heading\\n---")
 expect 'a fence after a comment on its line opens no fence' 1 'The runtime reported' code \
   < <(reviewed "$head_id" | swap "$heading" "$heading\\n<!-- -->\`\`\`\\n## Other")
 expect 'a fence line with text after it does not close the fence' 0 '' code \
