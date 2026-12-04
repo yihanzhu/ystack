@@ -32,28 +32,29 @@ while IFS= read -r dir; do
     fail "$folder has a SKILL.md"
     continue
   fi
-  # The name counts only inside front matter that opens on line 1 and closes.
+  # The name counts only inside front matter that opens on line 1 and closes,
+  # and only once.
   name=$(awk '
     NR == 1 { if ($0 != "---") exit; next }
     $0 == "---" { closed = 1; exit }
-    /^name:/ && !seen {
-      seen = 1; v = $0
+    /^name:([[:space:]]|$)/ {
+      seen++; v = $0
       sub(/^name:[[:space:]]*/, "", v); sub(/[[:space:]]+#.*$/, "", v); sub(/[[:space:]]+$/, "", v)
       if (v ~ /^".*"$/ || v ~ /^'\''.*'\''$/) v = substr(v, 2, length(v) - 2)
       name = v
     }
-    END { if (closed) print name }' "$dir/SKILL.md")
+    END { if (closed && seen == 1) print name }' "$dir/SKILL.md")
   if [ "$name" = "$folder" ]; then
     pass "$folder/SKILL.md is named $folder"
   else
     fail "$folder/SKILL.md is named $folder" "front matter says '${name:-nothing}'"
   fi
-done < <(find kit/skills -mindepth 1 -maxdepth 1 -type d | sort)
+done < <(find -L kit/skills -mindepth 1 -maxdepth 1 -type d | sort)
 [ "$skills" -gt 0 ] || fail 'kit/skills holds at least one skill'
 
 # A session ID has the shape of a UUID. Skills are public and travel to every
 # machine, so they hold none.
-hits=$(git grep --untracked -lE \
+hits=$(git grep --untracked --no-exclude-standard -lE \
   '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}' -- kit/skills)
 case $? in
   0) fail 'kit/skills holds no session IDs' "${hits//$'\n'/ }" ;;
@@ -61,42 +62,46 @@ case $? in
   *) fail 'kit/skills holds no session IDs' 'git grep failed' ;;
 esac
 
-# Each repo path that the agent docs name exists. A link target or reference
-# definition is read from the doc's folder, as GitHub reads it. A path in
-# backquotes is read from the repo root, and counts when it has a folder part
-# and either a tracked top-level folder first or a file extension, so
-# commands, owner/repo names and host names are skipped.
+# Each repo path that the agent docs name, outside fenced code, exists. A link
+# target or reference definition is read from the doc's folder, or from the
+# repo root when it starts with /, as GitHub reads it. A path in backquotes is
+# read from the repo root, and counts when it has a folder part and either a
+# tracked top-level folder first or a file extension, so commands, owner/repo
+# names and host names are skipped.
 tops=$(git ls-files | awk -F/ 'NF > 1 { print $1 }' | sort -u)
 # shellcheck disable=SC2016 # The backquotes are Markdown, not a command.
-refs='`[^`]+`|\]\([^)]+\)|^\[[^]]+\]:[[:space:]]*[^[:space:]]+'
+refs='`[^`]+`|\]\([^)]+\)|^ {0,3}\[[^]^][^]]*\]:[[:space:]]*[^[:space:]]+'
 missing=()
 for doc in AGENTS.md README.md kit/skills/README.md; do
-  [ -f "$doc" ] || continue
+  [ -f "$doc" ] || { missing+=("$doc itself"); continue; }
   dir=$(dirname "$doc")
+  text=$(awk '/^ {0,3}(```|~~~)/ { fenced = !fenced; next } !fenced' "$doc") || missing+=("$doc: unreadable")
   while IFS= read -r ref; do
     case $ref in
       '`'*) code=true; ref=${ref#\`}; ref=${ref%\`} ;;
       ']('*) code=false; ref=${ref#\](}; ref=${ref%)} ;;
-      *) code=false; ref=${ref#*\]:}; ref=${ref#"${ref%%[![:space:]]*}"} ;;
+      *) code=false; ref=${ref#*\]:} ;;
     esac
+    ref=${ref#"${ref%%[![:space:]]*}"}
     ref=${ref%%[[:space:]]*}
     ref=${ref#<}
     ref=${ref%>}
     ref=${ref%%#*}
-    case $ref in '' | '~'* | '$'* | /*) continue ;; esac
+    ref=${ref%%\?*}
+    case $ref in '' | '~'* | '$'* | *=*) continue ;; esac
     [[ $ref =~ ^[A-Za-z][A-Za-z0-9+.-]*: ]] && continue
     if $code; then
-      case $ref in */*) ;; *) continue ;; esac
+      case $ref in /*) continue ;; */*) ;; *) continue ;; esac
       if ! printf '%s\n' "$tops" | grep -qxF -- "${ref%%/*}"; then
         case ${ref%%/*} in ?*.*) continue ;; esac
         case ${ref##*/} in ?*.?*) ;; *) continue ;; esac
       fi
       path=$ref
     else
-      path=$dir/$ref
+      case $ref in /*) path=.$ref ;; *) path=$dir/$ref ;; esac
     fi
     [ -e "$path" ] || missing+=("$doc: $ref")
-  done < <(grep -oE "$refs" "$doc")
+  done < <(printf '%s\n' "$text" | grep -oE "$refs")
 done
 if [ "${#missing[@]}" -eq 0 ]; then
   pass 'the agent docs name only paths that exist'
