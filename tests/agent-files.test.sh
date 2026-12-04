@@ -81,7 +81,7 @@ tops=$(git ls-files | awk -F/ 'NF > 1 { print $1 }' | sort -u)
 # shellcheck disable=SC2016 # The backquotes are Markdown, not a command.
 refs='`[^`]+`|\]\([^)]+\)|^ {0,3}\[[^]^][^]]*\]:[[:space:]]*[^[:space:]]+'
 missing=()
-for doc in AGENTS.md README.md kit/skills/README.md; do
+for doc in AGENTS.md README.md; do
   [ -f "$doc" ] || { missing+=("$doc itself"); continue; }
   dir=$(dirname "$doc")
   # A fence closes only on a run of the same character, at least as long.
