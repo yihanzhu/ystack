@@ -1,6 +1,7 @@
 #!/bin/bash
 # Holds the website rules from website/README.md: only five files, a page with
-# no src attribute, no embedding tag and no external CSS url, <link> tags that point
+# no src, srcset, srcdoc or poster attribute, no embedding or <image> tag and no
+# external CSS url, <link> tags that point
 # only at known places, and a 1200x630 PNG social card with matching meta tags.
 # The test stops plain mistakes. It reads lines with grep and does not parse
 # HTML. Unusual markup fails. If a good change fails, edit this test.
@@ -37,9 +38,10 @@ bad_links() {
   done
 }
 
-# meta_line KEY LINE FILE: exactly one line holds KEY, and it is LINE.
+# meta_line KEY LINE FILE: exactly one line holds KEY and a quote, and it is LINE.
+# The quote may be " or ', so a single-quoted twin tag counts.
 meta_line() {
-  [ "$(grep -Fc "$1" "$3")" -eq 1 ] && grep -F "$1" "$3" | sed 's/^[[:space:]]*//' | grep -Fxq "$2"
+  [ "$(grep -Ec "$1[\"']" "$3")" -eq 1 ] && grep -E "$1[\"']" "$3" | sed 's/^[[:space:]]*//' | grep -Fxq "$2"
 }
 
 # Run all rules on the folder $1. Set $failures to the number of broken rules.
@@ -60,25 +62,30 @@ run_checks() {
     check "git tracks only the five known files" $r
   fi
 
-  if ! grep -Eiq '(src|srcset|srcdoc)[[:space:]]*=' "$html"; then r=0; else r=1; fi
-  check "index.html has no src, srcset or srcdoc attribute" $r
+  if ! grep -Eiq '(src|srcset|srcdoc|poster)[[:space:]]*=' "$html"; then r=0; else r=1; fi
+  check "index.html has no src, srcset, srcdoc or poster attribute" $r
 
-  if ! grep -Eiq '<(iframe|frame|object|embed|base|template|portal|applet)([[:space:]>/]|$)' "$html"; then r=0; else r=1; fi
-  check "index.html has no embedding or base tag" $r
+  if ! grep -Eiq '<(iframe|frame|object|embed|base|template|portal|applet|image)([[:space:]>/]|$)' "$html"; then r=0; else r=1; fi
+  check "index.html has no embedding, base or image tag" $r
 
   bad="$(bad_links "$html")"
   if [ -z "$bad" ]; then r=0; else r=1; fi
   check "every <link> is one whole tag with one allowed href" $r
 
   # The page keeps one SVG gradient reference. The CSS may hold no url( at all.
-  if ! { sed 's/url(#brandEmber)//g' "$html"; cat "$css" 2>/dev/null; } | grep -Eiq '@import|url\('; then r=0; else r=1; fi
+  # The rule holds only when both files read and grep finds no match (status 1).
+  r=1
+  if page="$(sed 's/url(#brandEmber)//g' "$html")" && sheet="$(cat "$css")"; then
+    printf '%s\n%s\n' "$page" "$sheet" | grep -Eiq '@import|url\('
+    [ $? -eq 1 ] && r=0
+  fi
   check "no @import and no url( except the page gradient" $r
 
   m=0
-  meta_line 'og:image"' '<meta property="og:image" content="https://ystack.yihanzhu.com/og.png" />' "$html" || m=1
-  meta_line 'twitter:image"' '<meta name="twitter:image" content="https://ystack.yihanzhu.com/og.png" />' "$html" || m=1
-  meta_line 'og:image:width"' '<meta property="og:image:width" content="1200" />' "$html" || m=1
-  meta_line 'og:image:height"' '<meta property="og:image:height" content="630" />' "$html" || m=1
+  meta_line 'og:image' '<meta property="og:image" content="https://ystack.yihanzhu.com/og.png" />' "$html" || m=1
+  meta_line 'twitter:image' '<meta name="twitter:image" content="https://ystack.yihanzhu.com/og.png" />' "$html" || m=1
+  meta_line 'og:image:width' '<meta property="og:image:width" content="1200" />' "$html" || m=1
+  meta_line 'og:image:height' '<meta property="og:image:height" content="630" />' "$html" || m=1
   check "social meta tags name og.png at 1200x630" $m
 
   hdr="$(head -c 24 "$png" | od -An -tu1 | tr -s ' \n' ' ')"
@@ -93,11 +100,12 @@ if [ -z "${WEBSITE_DIR:-}" ]; then
   tmp="$(mktemp -d)" || exit 1
   trap 'rm -rf "$tmp"' EXIT
 
+  # mutant NAME COMMAND [RULE]: the copy must fail. With RULE, that rule must fail.
   mutant() {
     rm -rf "$tmp/w"
     cp -R "$root/website" "$tmp/w" || { fail "self-test: copy failed"; return; }
     (cd "$tmp/w" && eval "$2")
-    if [ "$(run_checks "$tmp/w" | grep -c '^not ok')" -gt 0 ]; then
+    if [ "$(run_checks "$tmp/w" 2>/dev/null | grep -c "^not ok${3:+ - $3}")" -gt 0 ]; then
       pass "self-test: $1 fails"
     else
       fail "self-test: $1 was not caught"
@@ -116,6 +124,11 @@ if [ -z "${WEBSITE_DIR:-}" ]; then
   mutant "og:image:width 1201" 'sed "s/\"1200\"/\"1201\"/" index.html > i && mv i index.html'
   mutant "commented og:image" 'sed "s#^ *\(<meta property=\"og:image\" .*\)\$#<!-- \\1 -->#" index.html > i && mv i index.html'
   mutant "conflicting og:image" 'sed "s#^\( *\)\(<meta property=\"og:image\" .*\)\$#\\1<meta property=\"og:image\" content=\"https://x.example/o.png\" />\n\\1\\2#" index.html > i && mv i index.html'
+  mutant "single-quoted og:image before the right one" 'sed "s#^\( *\)\(<meta property=\"og:image\" .*\)\$#\\1<meta property='"'"'og:image'"'"' content='"'"'https://x.example/o.png'"'"' />\n\\1\\2#" index.html > i && mv i index.html'
+  mutant "video poster" 'echo "<video poster=\"https://cdn.example.com/p.jpg\">" >> index.html'
+  mutant "svg image tag" 'echo "<image href=\"https://cdn.example.com/p.jpg\" />" >> index.html'
+  mutant "unreadable index.html" 'chmod 000 index.html' "no @import"
+  mutant "unreadable styles.css" 'rm styles.css && mkdir styles.css' "no @import"
   mutant "css url(#id)" 'echo "a{fill:url(#accent)}" >> styles.css'
   mutant "styles.css as directory" 'rm styles.css && mkdir styles.css && echo "a{}" > styles.css/main.css'
   mutant "styles.css as symlink" 'cp styles.css ../s.css && rm styles.css && ln -s ../s.css styles.css'
