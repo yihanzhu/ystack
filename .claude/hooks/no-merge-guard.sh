@@ -165,9 +165,10 @@ for line in ${lines[@]+"${lines[@]}"}; do
   if [[ $line == *merge* ]] && [[ $line =~ $pr_merge ]]; then
     block "$merge_msg"
   fi
-  # Redirections such as 2>&1 are not command breaks.
+  # Redirections such as 2>&1 and >| are not command breaks.
   rest=${line//&>/>}
   rest=${rest//>&/>}
+  rest=${rest//>|/>}
   rest=${rest//<&/<}
   while [ -n "$rest" ]; do
     [[ $rest =~ $part_re ]]
