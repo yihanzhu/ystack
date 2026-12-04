@@ -96,12 +96,20 @@ LC_ALL=C awk '
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function fail(msg) { print "check-findings: " msg > "/dev/stderr"; nprob++ }
 # Removes each closed HTML comment. A part that holds only comments is empty.
+# A comment that stays open runs to a later line: the line scan skips lines
+# until the closing marker, so a blank line inside it ends nothing.
 function nocomment(s,   a, e) {
   while ((a = index(s, "<!--")) > 0) {
     e = index(substr(s, a + 4), "-->")
     if (e == 0) break
     s = substr(s, 1, a - 1) " " substr(s, a + 4 + e + 2)
   }
+  return s
+}
+function opencut(s,   a) {
+  s = nocomment(s)
+  a = index(s, "<!--")
+  if (a > 0) { incomment = 1; s = substr(s, 1, a - 1) }
   return s
 }
 function flush(   i, n, v) {
@@ -194,7 +202,7 @@ BEGIN {
     curpart = ""
     if (name in known) {
       if (name in seen) fail(label ": part " name " given twice")
-      else { seen[name] = 1; val[name] = substr(s, p + 3); curpart = name }
+      else { seen[name] = 1; val[name] = opencut(substr(s, p + 3)); curpart = name }
     }
     next
   }
@@ -202,7 +210,7 @@ BEGIN {
   # A thematic break, a block quote or another list item ends the part. It is
   # not a continuation.
   if (line ~ /^ ? ? ?>/ || line ~ /^ ? ? ?([-*_][ \t]*)([-*_][ \t]*)([-*_][ \t]*)+$/ || line ~ /^([-*+]|[0-9]+[.)])([ \t]|$)/) { curpart = ""; next }
-  val[curpart] = val[curpart] " " line
+  val[curpart] = val[curpart] " " opencut(line)
 }
 END {
   flush()
