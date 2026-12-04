@@ -56,9 +56,13 @@ done < <(find -L kit/skills -mindepth 1 -maxdepth 1 -type d | sort)
 # links each folder as it is on disk, so no file there holds one. find -L
 # follows a linked skill folder; grep -R does not on macOS.
 skill_files=()
-while IFS= read -r file; do
-  skill_files+=("$file")
-done < <(find -L kit/skills -type f)
+if listed=$(find -L kit/skills -type f); then
+  while IFS= read -r file; do
+    skill_files+=("$file")
+  done <<< "$listed"
+else
+  fail 'kit/skills can be listed'
+fi
 hits=$(grep -lE '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}' \
   /dev/null ${skill_files[@]+"${skill_files[@]}"})
 case $? in
