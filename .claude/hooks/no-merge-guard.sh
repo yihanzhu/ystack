@@ -1,7 +1,8 @@
 #!/bin/bash
 # PreToolUse guard for Bash, live in every Claude Code session opened in a
 # ystack checkout. It blocks PR merges, pushes to main, and changes to rulesets,
-# branch protection or the default branch. Exit 2 blocks the command. The
+# branch protection, the default branch, Actions secrets and variables, and
+# repository settings. Exit 2 blocks the command. The
 # session that wrote a PR never merges it; a reviewing session outside this repo
 # merges approved PRs (AGENTS.md, "The owner's OK").
 #
@@ -26,17 +27,22 @@ fi
 # Backslash line breaks are removed, as bash removes them.
 joined=${cmd//$'\\\n'/}
 
-guarded_words='push|[Mm]erge|graphql|rulesets|protection|default[-_]branch'
+guarded_words='push|[Mm]erge|graphql|rulesets|protection|default[-_]branch|secret|variable|repo'
 [[ $joined =~ $guarded_words ]] || exit 0
 
 merge_msg="no PR merges from a ystack session. The session that wrote a PR never merges it; a reviewing session outside this repo merges approved PRs."
 gate_msg="no changes to rulesets, branch protection or the default branch from a ystack session."
+settings_msg="no changes to Actions secrets or variables, or to repository settings, from a ystack session. The owner makes these changes."
 
 graphql_merge='mergePullRequest|enablePullRequestAutoMerge'
 graphql_gate='(create|update|delete)(RepositoryRuleset|BranchProtectionRule)'
+graphql_settings='(update|archive|unarchive)Repository([^[:alnum:]_]|$)'
 [[ $joined =~ $graphql_merge ]] && block "$merge_msg"
 if [[ $joined == *graphql* ]] && [[ $joined =~ $graphql_gate ]]; then
   block "$gate_msg"
+fi
+if [[ $joined == *graphql* ]] && [[ $joined =~ $graphql_settings ]]; then
+  block "$settings_msg"
 fi
 
 # A flag with an optional value, as in `-R o/r`, `--repo=o/r` or `-C "a dir"`.
@@ -44,13 +50,18 @@ flags="([[:space:]]+-[^[:space:]]*([[:space:]]+(\"[^\"]*\"|'[^']*'|[^-[:space:]|
 push_main="git${flags}[[:space:]]+push[^|;&]*[[:space:]:+\"'](refs/heads/)?main([^[:alnum:]_./:-]|\$)"
 pr_merge="gh${flags}[[:space:]]+pr${flags}[[:space:]]+[\"']?merge([^[:alnum:]_-]|\$)"
 repo_edit="gh${flags}[[:space:]]+repo${flags}[[:space:]]+edit([^[:alnum:]_-]|\$)"
+# gh subcommands that only change settings. Reads such as gh secret list pass.
+settings_cmd="gh${flags}[[:space:]]+(secret${flags}[[:space:]]+(set|delete|remove)|variable${flags}[[:space:]]+(set|delete|remove)|repo${flags}[[:space:]]+(edit|rename|archive|unarchive|delete))([^[:alnum:]_-]|\$)"
 
 # One command: quoted strings, escaped characters, and other characters up to
 # |, ; or &.
 part_re="^(\"([^\"\\\\]|\\\\.)*\"|'[^']*'|\\\\.|[^|;&\"'\\\\])*"
 # The PR number may be a word, a variable or a command substitution.
 rest_merge="pulls/([^/[:space:]]+|\\\$\\([^)]*\\)|\`[^\`]*\`)/merge([^[:alnum:]_-]|\$)"
-gate_path="/rulesets([^[:alnum:]_-]|\$)|branches/[^/[:space:]]+/protection|default_branch"
+gate_path="/rulesets([^[:alnum:]_-]|\$)|branches/[^/[:space:]]+/(protection|rename)|default_branch"
+# The repository itself (its settings), and the paths under it that hold
+# settings, secrets, variables or access.
+settings_path="(^|[[:space:]\"'/])repos/[^/[:space:]\"']+/[^/[:space:]\"'?]+/?([[:space:]\"'?]|\$)|/(actions/(secrets|variables|permissions)|environments|collaborators|hooks|keys|pages|autolinks|vulnerability-alerts|automated-security-fixes|private-vulnerability-reporting)([^[:alnum:]_-]|\$)"
 # Grouped short flags count too, as in -iX or -if. The value ends at a space,
 # a closing parenthesis, a backquote or a redirection.
 method_re="(^|[[:space:]])(-[A-Za-z]*X|--method|--request)([[:space:]]+|=)?([^[:space:])\`<>]*)"
@@ -59,22 +70,29 @@ field_re="(^|[[:space:]])(-[A-Za-z]*[fF]|--field|--raw-field|--input)"
 gh_api='gh[[:space:]]+api'
 
 check_part() {
-  local part=$1 rest has_method=false
+  local part=$1 rest has_method=false msg
   [[ $part == *pulls/*/merge* ]] && [[ $part =~ $rest_merge ]] && block "$merge_msg"
   if [[ $part == *--default-branch* ]] && [[ $part =~ $repo_edit ]]; then
     block "$gate_msg"
   fi
-  [[ $part =~ $gate_path ]] || return 0
+  [[ $part == *gh* ]] && [[ $part =~ $settings_cmd ]] && block "$settings_msg"
+  if [[ $part =~ $gate_path ]]; then
+    msg=$gate_msg
+  elif [[ $part == *repos/* ]] && [[ $part =~ $settings_path ]]; then
+    msg=$settings_msg
+  else
+    return 0
+  fi
   # A method that is not literally GET or HEAD counts as a write, so "$M" does.
   rest=$part
   while [[ $rest =~ $method_re ]]; do
     has_method=true
-    [[ ${BASH_REMATCH[4]} =~ $read_method ]] || block "$gate_msg"
+    [[ ${BASH_REMATCH[4]} =~ $read_method ]] || block "$msg"
     rest=${rest#*"${BASH_REMATCH[0]}"}
   done
   # gh api sends a POST when it has fields or an input file and no method.
   if ! $has_method && [[ $part =~ $gh_api ]] && [[ $part =~ $field_re ]]; then
-    block "$gate_msg"
+    block "$msg"
   fi
 }
 
