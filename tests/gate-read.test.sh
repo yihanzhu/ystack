@@ -5,7 +5,9 @@ set -u
 
 root=$(git rev-parse --show-toplevel)
 script="$root/kit/skills/ystack-layer-pass/gate-read.sh"
-scratch=$(mktemp -d)
+scratch=$(mktemp -d) || exit 1
+# A failed setup must stop the test: an empty path would aim cleanup at "/".
+[ -n "$scratch" ] && [ -d "$scratch" ] || { echo "not ok - no scratch directory"; exit 1; }
 trap 'rm -rf "${scratch:?}"' EXIT
 failures=0
 
@@ -76,7 +78,10 @@ classic_json() {
        checks: [{context: $ctx, app_id: $app}]}}'
 }
 
-run() { PATH="$scratch/bin:$PATH" "$script" "$@" 2>&1; }
+# The script must write no file: mktemp fails and TMPDIR is unusable.
+printf '#!/bin/bash\nexit 1\n' > "$scratch/bin/mktemp"
+chmod +x "$scratch/bin/mktemp"
+run() { PATH="$scratch/bin:$PATH" TMPDIR="$scratch/no-such-dir" "$script" "$@" 2>&1; }
 
 # $1 name, $2 expected exit, $3.. expected lines. Uses $out and $rc.
 expect() {
@@ -327,8 +332,84 @@ go --repo o/r --branch dev
 expect '--branch dev' 1 'gate: not enforced'
 if grep -q 'branches/main\|rules/branches/main' "$FIX/calls"; then fail '--branch dev reads no main endpoint'; else pass '--branch dev reads no main endpoint'; fi
 
+# Classic bypass allowances let a named user skip the PR rule.
+setup allow
+classic_json true true 42 ci | jq '.required_pull_request_reviews.bypass_pull_request_allowances = {users: [{login: "maintainer"}], teams: [], apps: []}' \
+  > "$FIX/${R}_branches_main_protection.json"
+drop "${R}_branches_main_protection.err"
+go --repo o/r
+expect 'classic bypass allowance for a user' 1 'direct_push_blocked: no' 'gate: not enforced'
+for who in teams apps; do
+  classic_json true true 42 ci | jq --arg w "$who" '.required_pull_request_reviews.bypass_pull_request_allowances = {users: [], teams: [], apps: []}
+    | .required_pull_request_reviews.bypass_pull_request_allowances[$w] = [{slug: "x"}]' > "$FIX/${R}_branches_main_protection.json"
+  go --repo o/r
+  expect "classic bypass allowance for $who" 1 'direct_push_blocked: no'
+done
+classic_json true true 42 ci | jq '.required_pull_request_reviews.bypass_pull_request_allowances = {users: [], teams: [], apps: []}' \
+  > "$FIX/${R}_branches_main_protection.json"
+go --repo o/r
+expect 'classic with empty allowances' 0 'direct_push_blocked: yes' 'gate: enforced'
+classic_json true true 42 ci | jq '.required_pull_request_reviews.bypass_pull_request_allowances = "x"' \
+  > "$FIX/${R}_branches_main_protection.json"
+go --repo o/r
+expect 'classic with odd allowances' 2 'direct_push_blocked: unknown' 'gate: unknown'
+
+# A jq failure must not give an enforced gate.
+setup jqfail
+echo '{"required_status_checks":{"checks":{"broken":1}}}' > "$FIX/${R}_branches_main_protection.json"
+drop "${R}_branches_main_protection.err"
+go --repo o/r
+expect 'facts that cannot be computed' 2 'gate: unknown'
+if printf '%s\n' "$out" | grep -q 'gate: enforced'; then fail 'no "enforced" without facts'; else pass 'no "enforced" without facts'; fi
+
+# A response over the argument limit still gives the right facts.
+setup big
+jq -n '[{type: "pull_request", ruleset_id: 5, parameters: {pad: ("x" * 2000000)}},
+  {type: "required_status_checks", ruleset_id: 5, parameters: {strict_required_status_checks_policy: true,
+   required_status_checks: [{context: "build", integration_id: 99}]}}]' > "$FIX/${R}_rules_branches_main.json"
+echo '{"bypass_actors":[]}' > "$FIX/${R}_rulesets_5.json"
+go --repo o/r
+expect 'a rules response over the argument limit' 0 'required_checks: build (app 99)' 'gate: enforced'
+
+# Only a 404 with the message means no classic protection.
+setup p503
+ruleset_rules 5 true 99 build > "$FIX/${R}_rules_branches_main.json"
+echo '{"bypass_actors":[]}' > "$FIX/${R}_rulesets_5.json"
+echo '{"message":"Branch not protected","status":"503"}' > "$FIX/${R}_branches_main_protection.json"
+echo "gh: Branch not protected (HTTP 503)" > "$FIX/${R}_branches_main_protection.err"
+go --repo o/r
+expect '"Branch not protected" with a 503' 2 'gate: unknown'
+echo '{"message":"Branch not protected","status":"404"}' > "$FIX/${R}_branches_main_protection.json"
+echo "gh: Branch not protected (HTTP 404)" > "$FIX/${R}_branches_main_protection.err"
+go --repo o/r
+expect '"Branch not protected" with a 404' 0 'gate: enforced'
+echo '{"message":"Not Found","status":"404"}' > "$FIX/${R}_branches_main_protection.json"
+echo "gh: Not Found (HTTP 404)" > "$FIX/${R}_branches_main_protection.err"
+go --repo o/r
+expect 'a 404 with another message' 2 'gate: unknown'
+
+# A rule without a rule set id has a bypass list that nothing can read.
+setup noid
+ruleset_rules 5 true 42 ci | jq 'map(del(.ruleset_id))' > "$FIX/${R}_rules_branches_main.json"
+go --repo o/r
+expect 'rules without a rule set id' 2 'direct_push_blocked: unknown' 'gate: unknown'
+
+# A failed bypass read gives exit 2, even when another fact says "not enforced".
+setup lone
+jq '[.[] | select(.type == "pull_request")]' <<< "$(ruleset_rules 5 true 99 build)" > "$FIX/${R}_rules_branches_main.json"
+go --repo o/r
+expect 'lone PR rule, bypass read fails' 2 'direct_push_blocked: unknown' 'gate: unknown'
+
+# A branch name that git allows.
+setup plus
+echo '[]' > "$FIX/${R}_rules_branches_release+1.json"
+echo '{"message":"Branch not protected","status":"404"}' > "$FIX/${R}_branches_release+1_protection.json"
+echo "gh: Branch not protected (HTTP 404)" > "$FIX/${R}_branches_release+1_protection.err"
+go --repo o/r --branch release+1
+expect '--branch release+1' 1 'gate: not enforced'
+
 # Bad arguments.
-for args in '' '--repo o' '--repo o/r --branch' '--repo o/r --bogus' '--repo o/r --branch -x' '--repo o/r --repo'; do
+for args in '' '--repo o' '--repo o/r --branch a..b' '--repo o/r --branch a?b' '--repo o/r --branch' '--repo o/r --bogus' '--repo o/r --branch -x' '--repo o/r --repo'; do
   # shellcheck disable=SC2086
   go $args
   expect "bad arguments: ${args:-none}" 2 "usage: gate-read.sh --repo OWNER/NAME [--branch NAME]"

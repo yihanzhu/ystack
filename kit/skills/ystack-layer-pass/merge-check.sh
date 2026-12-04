@@ -37,8 +37,7 @@ done
 [[ $reviewed =~ ^[0-9a-fA-F]{7,40}$ ]] || usage
 case $method in squash | merge | rebase) ;; *) usage ;; esac
 
-work=$(mktemp -d) || exit 2
-trap 'rm -rf "$work"' EXIT
+# The script writes no file: a read-only sandbox must still work.
 
 fail_read() {
   echo "merge-check: cannot read $1" >&2
@@ -50,11 +49,14 @@ get() {
   gh api --method GET "$1" 2> /dev/null || fail_read "$1"
 }
 
-# Reads every page of a list. The pages go into one JSON array.
+# Reads every page of a list. The pages go into one JSON array. Each page must
+# be a list, or (with a second argument) an object that holds that list.
 get_pages() {
   local pages
   pages=$(gh api --method GET --paginate "$1" 2> /dev/null) || fail_read "$1"
-  printf '%s' "$pages" | jq -s '.' 2> /dev/null || fail_read "$1"
+  printf '%s' "$pages" | jq -s --arg key "${2:-}" '
+    if length > 0 and all(.[]; (if $key == "" then . else (try .[$key] catch null) end) | type == "array")
+    then . else error("bad page") end' 2> /dev/null || fail_read "$1"
 }
 
 reasons=''
@@ -72,13 +74,17 @@ pr_json=$(get "repos/$repo/pulls/$pr") || exit 2
 repo_json=$(get "repos/$repo") || exit 2
 default_branch=$(printf '%s' "$repo_json" | jq -r '.default_branch // empty')
 [ -n "$default_branch" ] || fail_read "repos/$repo"
-fields=$(printf '%s' "$pr_json" | jq -r '[.state, .base.repo.full_name, .base.ref, .head.sha] | map(. // "") | join("|")') \
-  || fail_read "repos/$repo/pulls/$pr"
-IFS='|' read -r state base_repo base_ref head <<< "$fields"
-[ -n "${head:-}" ] || fail_read "repos/$repo/pulls/$pr"
+pj() { printf '%s' "$pr_json" | jq -r "$1"; }
+state=$(pj '.state // ""') || fail_read "repos/$repo/pulls/$pr"
+base_repo=$(pj '.base.repo.full_name // ""') || fail_read "repos/$repo/pulls/$pr"
+base_ref=$(pj '.base.ref // ""') || fail_read "repos/$repo/pulls/$pr"
+head=$(pj '.head.sha // ""') || fail_read "repos/$repo/pulls/$pr"
+# The command pins the full SHA from the forge, never the caller's prefix.
+[[ $head =~ ^[0-9a-fA-F]{40}$ ]] || fail_read "repos/$repo/pulls/$pr"
 
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 reviewed=$(lower "$reviewed")
+head=$(lower "$head")
 
 [ "$state" = open ] || reason "the PR is $state, not open"
 [ "$(lower "$base_repo")" = "$(lower "$repo")" ] || reason "the PR base repository is $base_repo, not $repo"
@@ -86,14 +92,17 @@ reviewed=$(lower "$reviewed")
 [ "${head#"$reviewed"}" != "$head" ] || reason "head moved since the review"
 [ -z "$reasons" ] || stop
 
-runs=$(get_pages "repos/$repo/commits/$head/check-runs?per_page=100") || exit 2
-statuses=$(get_pages "repos/$repo/commits/$head/status?per_page=100") || exit 2
+# filter=all keeps a failed run that a later run on the same commit replaced.
+runs=$(get_pages "repos/$repo/commits/$head/check-runs?filter=all&per_page=100" check_runs) || exit 2
+statuses=$(get_pages "repos/$repo/commits/$head/statuses?per_page=100") || exit 2
 
-bad=$(jq -n -r --argjson runs "$runs" --argjson st "$statuses" '
-  ([$runs[].check_runs[]?] | map({name, ok: (.status == "completed"
+# The pages go in on stdin: a large page must not hit the argument limit.
+bad=$(printf '%s\n%s\n' "$runs" "$statuses" | jq -n -r '
+  input as $runs | input as $st
+  | ([$runs[].check_runs[]] | map({name, ok: (.status == "completed"
       and (.conclusion | IN("success", "neutral", "skipped"))),
       what: (if .status == "completed" then .conclusion else .status end)})) as $r
-  | ([$st[].statuses[]?] | map({name: .context, ok: (.state == "success"), what: .state})) as $s
+  | ([$st[][]] | map({name: .context, ok: (.state == "success"), what: .state})) as $s
   | ($r + $s) as $all
   | if ($all | length) == 0 then "NONE"
     else ($all | map(select(.ok | not) | "\(.name) (\(.what))") | join(", ")) end') \
@@ -110,17 +119,28 @@ behind=$(printf '%s' "$compare" | jq -r '.behind_by // empty')
 [ "$behind" -eq 0 ] || reason "$default_branch moved since the checks ran (PR is $behind commits behind)"
 
 if $approval; then
-  me=$(gh api --method GET user --jq .login 2> /dev/null)
-  [ -n "$me" ] || fail_read "user"
+  # The login must look like a login: an error body must not pass as one.
+  me=$(gh api --method GET user --jq '.login // empty' 2> /dev/null) || fail_read "user"
+  [[ $me =~ ^[A-Za-z0-9][A-Za-z0-9._-]*(\[bot\])?$ ]] || fail_read "user"
   reviews=$(get_pages "repos/$repo/pulls/$pr/reviews?per_page=100") || exit 2
+  # Only the latest verdict of each reviewer counts. A comment is no verdict.
+  # A later change request or dismissal replaces an approval.
   last=$(printf '%s' "$reviews" | jq -r '
-    [.[][] | select(.state == "APPROVED")] | last // empty
+    [.[][]] | to_entries | map(.value + {i: .key})
+    | map(select(.state | IN("APPROVED", "CHANGES_REQUESTED", "DISMISSED")))
+    | group_by((.user.login // "") | ascii_downcase) | map(max_by(.i))
+    | map(select(.state == "APPROVED")) | max_by(.i) // empty
     | [.user.login, .commit_id] | map(. // "") | join("|")') || fail_read "the reviews of PR $pr"
   if [ -z "$last" ]; then
     reason "no approving review"
   else
-    IFS='|' read -r who commit <<< "$last"
-    [ "$(lower "$who")" != "$(lower "$me")" ] || reason "the latest approving review is by $who, the account that gh uses"
+    who=${last%%|*}
+    commit=${last#*|}
+    if [ -z "$who" ]; then
+      reason "the latest approving review has no author, so it may be the account that gh uses"
+    elif [ "$(lower "$who")" = "$(lower "$me")" ]; then
+      reason "the latest approving review is by $who, the account that gh uses"
+    fi
     [ "$(lower "$commit")" = "$head" ] || reason "the latest approving review is not on the head commit"
   fi
 fi

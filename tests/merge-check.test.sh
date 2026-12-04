@@ -7,7 +7,9 @@ set -u
 
 root=$(git rev-parse --show-toplevel)
 script="$root/kit/skills/ystack-layer-pass/merge-check.sh"
-scratch=$(mktemp -d)
+scratch=$(mktemp -d) || exit 1
+# A failed setup must stop the test: an empty path would aim cleanup at "/".
+[ -n "$scratch" ] && [ -d "$scratch" ] || { echo "not ok - no scratch directory"; exit 1; }
 trap 'rm -rf "${scratch:?}"' EXIT
 failures=0
 
@@ -37,6 +39,9 @@ done
 [ "$method" = GET ] || exit 9
 key=$(printf '%s' "${ep%%\?*}" | tr '/' '_')
 if [ -f "$FIX/$key.err" ] || [ ! -f "$FIX/$key.json" ]; then
+  if [ -f "$FIX/$key.json" ]; then
+    if [ -n "$filter" ]; then jq -r "$filter" "$FIX/$key.json"; else cat "$FIX/$key.json"; fi
+  fi
   echo "gh: failed (HTTP 500)" >&2
   exit 1
 fi
@@ -78,7 +83,7 @@ setup() {
   echo '{"default_branch":"main"}' > "$FIX/$R.json"
   jq -n --argjson r "$(run_json build completed '"success"')" '{total_count: 1, check_runs: [$r]}' \
     > "$FIX/${R}_commits_${SHA}_check-runs.json"
-  echo '{"state":"success","statuses":[{"context":"ci/x","state":"success"}]}' > "$FIX/${R}_commits_${SHA}_status.json"
+  echo '[{"context":"ci/x","state":"success"}]' > "$FIX/${R}_commits_${SHA}_statuses.json"
   echo '{"behind_by":0,"ahead_by":3}' > "$FIX/${R}_compare_main...${SHA}.json"
   echo '{"login":"agent"}' > "$FIX/user.json"
   jq -n --argjson a "$(review_json owner APPROVED "$SHA")" '[$a]' > "$FIX/${R}_pulls_7_reviews.json"
@@ -92,8 +97,12 @@ set_runs() {
   jq -n '{check_runs: $ARGS.positional}' --jsonargs "$@" > "$FIX/${R}_commits_${SHA}_check-runs.json"
 }
 
+# The script must write no file: mktemp fails and TMPDIR is unusable.
+printf '#!/bin/bash\nexit 1\n' > "$scratch/bin/mktemp"
+chmod +x "$scratch/bin/mktemp"
+
 go() {
-  out=$(PATH="$scratch/bin:$PATH" "$script" "$@" 2> "$scratch/stderr")
+  out=$(PATH="$scratch/bin:$PATH" TMPDIR="$scratch/no-such-dir" "$script" "$@" 2> "$scratch/stderr")
   rc=$?
   errtext=$(cat "$scratch/stderr")
 }
@@ -221,27 +230,27 @@ expect 'a failure on the second page' 1 'b (failure)'
 
 # Commit statuses.
 setup statuses
-echo '{"statuses":[{"context":"ci/x","state":"failure"}]}' > "$FIX/${R}_commits_${SHA}_status.json"
+echo '[{"context":"ci/x","state":"failure"}]' > "$FIX/${R}_commits_${SHA}_statuses.json"
 good
 expect 'a failing commit status' 1 'ci/x (failure)'
-echo '{"statuses":[{"context":"ci/y","state":"pending"}]}' > "$FIX/${R}_commits_${SHA}_status.json"
+echo '[{"context":"ci/y","state":"pending"}]' > "$FIX/${R}_commits_${SHA}_statuses.json"
 good
 expect 'a pending commit status' 1 'ci/y (pending)'
-echo '{"statuses":[{"context":"ci/z","state":"error"}]}' > "$FIX/${R}_commits_${SHA}_status.json"
+echo '[{"context":"ci/z","state":"error"}]' > "$FIX/${R}_commits_${SHA}_statuses.json"
 good
 expect 'a commit status with an error' 1 'ci/z (error)'
-echo '{"statuses":[]}' > "$FIX/${R}_commits_${SHA}_status.json"
+echo '[]' > "$FIX/${R}_commits_${SHA}_statuses.json"
 good
 expect 'only check runs, all green' 0 ''
 set_runs
-echo '{"statuses":[{"context":"ci/x","state":"success"}]}' > "$FIX/${R}_commits_${SHA}_status.json"
+echo '[{"context":"ci/x","state":"success"}]' > "$FIX/${R}_commits_${SHA}_statuses.json"
 good
 expect 'only commit statuses, all green' 0 ''
 
 # No checks at all.
 setup nochecks
 set_runs
-echo '{"state":"pending","statuses":[]}' > "$FIX/${R}_commits_${SHA}_status.json"
+echo '[]' > "$FIX/${R}_commits_${SHA}_statuses.json"
 good
 expect 'no checks' 1 'no checks'
 
@@ -304,6 +313,109 @@ drop user.json
 good --approval
 expect 'the account of gh cannot be read' 2 ''
 
+# Pages must hold the expected lists.
+setup pages
+echo '{}' > "$FIX/${R}_commits_${SHA}_check-runs.json"
+good
+expect 'check runs page without a list' 2 'cannot read'
+echo '[]' > "$FIX/${R}_commits_${SHA}_check-runs.json"
+good
+expect 'check runs page that is a list' 2 'cannot read'
+echo '{"check_runs":{}}' > "$FIX/${R}_commits_${SHA}_check-runs.json"
+good
+expect 'check runs page holds an object, not a list' 2 'cannot read'
+set_runs
+echo '{"statuses":[{"context":"ci","state":"success"}]}' > "$FIX/${R}_commits_${SHA}_statuses.json"
+good
+expect 'statuses page that is an object' 2 'cannot read'
+setup pages2
+{
+  jq -n --argjson r "$(run_json a completed '"success"')" '{check_runs: [$r]}'
+  echo '{}'
+} > "$FIX/${R}_commits_${SHA}_check-runs.json"
+good
+expect 'a second check runs page without a list' 2 'cannot read'
+echo '' > "$FIX/${R}_commits_${SHA}_check-runs.json"
+good
+expect 'no check runs page at all' 2 'cannot read'
+
+# An earlier failed run on the same commit is not hidden.
+setup rerun
+set_runs "$(run_json ci completed '"failure"')" "$(run_json ci completed '"success"')"
+good
+expect 'an earlier failed run, then a green rerun' 1 'ci (failure)'
+if grep -q 'filter=all' "$FIX/calls"; then pass 'check runs are read with filter=all'; else fail 'check runs are read with filter=all'; fi
+echo '[{"context":"ci/x","state":"success"},{"context":"ci/x","state":"failure"}]' > "$FIX/${R}_commits_${SHA}_statuses.json"
+set_runs "$(run_json build completed '"success"')"
+good
+expect 'an earlier failed status on the commit' 1 'ci/x (failure)'
+
+# A large page does not hit the argument limit.
+setup big
+jq -n --arg pad "$(head -c 12000 /dev/zero | tr '\0' x)" '{check_runs: [range(100) | {name: "r\(.)", status: "completed",
+  conclusion: "success", output: {summary: $pad}}]}' > "$FIX/${R}_commits_${SHA}_check-runs.json"
+good
+expect 'a page of 100 runs with large output' 0 ''
+
+# The command holds the full SHA from the forge. A short head is a read failure.
+setup shorthead
+pr_json open o/r main abcdef0 > "$FIX/${R}_pulls_7.json"
+go --repo o/r --pr 7 --reviewed abcdef0
+expect 'the PR head is a short SHA' 2 'cannot read'
+
+# Approval: identity and verdicts.
+setup who
+echo '{"login":"agent"}' > "$FIX/user.json"
+jq -n '[{user: null, state: "APPROVED", commit_id: $c}]' --arg c "$SHA" > "$FIX/${R}_pulls_7_reviews.json"
+good --approval
+expect 'an approval with no author' 1 'no author'
+jq -n '[{state: "APPROVED", commit_id: $c}]' --arg c "$SHA" > "$FIX/${R}_pulls_7_reviews.json"
+good --approval
+expect 'an approval with no user field' 1 'no author'
+jq -n --argjson a "$(review_json owner APPROVED "$SHA")" '[$a]' > "$FIX/${R}_pulls_7_reviews.json"
+echo '{"message":"Forbidden","status":"403"}' > "$FIX/user.json"
+echo x > "$FIX/user.err"
+good --approval
+expect 'gh api user fails with a body' 2 'cannot read'
+echo '{"login":"agent2"}' > "$FIX/user.json"
+good --approval
+expect 'gh api user fails after printing a login' 2 'cannot read'
+echo '{"message":"Forbidden","status":"403"}' > "$FIX/user.json"
+drop user.err
+good --approval
+expect 'gh api user shows no login' 2 'cannot read'
+echo '{"login":"two words"}' > "$FIX/user.json"
+good --approval
+expect 'gh api user shows an odd login' 2 'cannot read'
+echo '{"login":"ci-bot[bot]"}' > "$FIX/user.json"
+good --approval
+expect 'a bot login' 0 ''
+echo '{"login":"agent"}' > "$FIX/user.json"
+jq -n --argjson a "$(review_json owner APPROVED "$SHA")" --argjson b "$(review_json owner CHANGES_REQUESTED "$SHA")" '[$a, $b]' \
+  > "$FIX/${R}_pulls_7_reviews.json"
+good --approval
+expect 'a later change request replaces the approval' 1 'no approving review'
+jq -n --argjson a "$(review_json owner APPROVED "$SHA")" --argjson b "$(review_json owner DISMISSED "$SHA")" '[$a, $b]' \
+  > "$FIX/${R}_pulls_7_reviews.json"
+good --approval
+expect 'a later dismissal replaces the approval' 1 'no approving review'
+jq -n --argjson a "$(review_json owner APPROVED "$SHA")" --argjson b "$(review_json Owner COMMENTED "$SHA")" '[$a, $b]' \
+  > "$FIX/${R}_pulls_7_reviews.json"
+good --approval
+expect 'a later comment keeps the approval' 0 ''
+jq -n --argjson a "$(review_json owner CHANGES_REQUESTED "$SHA")" --argjson b "$(review_json Owner APPROVED "$SHA")" '[$a, $b]' \
+  > "$FIX/${R}_pulls_7_reviews.json"
+good --approval
+expect 'an approval after a change request, other case of login' 0 ''
+jq -n --argjson a "$(review_json owner APPROVED "$SHA")" --argjson b "$(review_json other CHANGES_REQUESTED "$SHA")" '[$a, $b]' \
+  > "$FIX/${R}_pulls_7_reviews.json"
+good --approval
+expect 'a change request by another reviewer does not replace it' 0 ''
+jq -n --argjson a "$(review_json OWNER APPROVED "$SHA")" --argjson b "$(review_json owner CHANGES_REQUESTED "$SHA")" '[$a, $b]' \
+  > "$FIX/${R}_pulls_7_reviews.json"
+good --approval
+expect 'a change request in another case of login replaces it' 1 'no approving review'
+
 # Read failures exit 2.
 setup readfail
 drop "${R}_pulls_7.json"
@@ -322,7 +434,7 @@ drop "${R}_commits_${SHA}_check-runs.json"
 good
 expect 'check runs cannot be read' 2 'cannot read'
 setup readfail4
-drop "${R}_commits_${SHA}_status.json"
+drop "${R}_commits_${SHA}_statuses.json"
 good
 expect 'commit statuses cannot be read' 2 'cannot read'
 setup readfail5
