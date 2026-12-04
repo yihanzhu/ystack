@@ -75,7 +75,9 @@ run_checks() {
   # The page keeps one SVG gradient reference. The CSS may hold no url( at all.
   # The rule holds only when both files read and grep finds no match (status 1).
   r=1
-  if page="$(sed 's/url(#brandEmber)//g' "$html")" && sheet="$(cat "$css")"; then
+  # sed alone would read a directory as empty, so cat reads the page first.
+  if page="$(cat "$html")" && sheet="$(cat "$css")"; then
+    page="$(printf '%s\n' "$page" | sed 's/url(#brandEmber)//g')"
     printf '%s\n%s\n' "$page" "$sheet" | grep -Eiq '@import|url\('
     [ $? -eq 1 ] && r=0
   fi
@@ -127,7 +129,8 @@ if [ -z "${WEBSITE_DIR:-}" ]; then
   mutant "single-quoted og:image before the right one" 'sed "s#^\( *\)\(<meta property=\"og:image\" .*\)\$#\\1<meta property='"'"'og:image'"'"' content='"'"'https://x.example/o.png'"'"' />\n\\1\\2#" index.html > i && mv i index.html'
   mutant "video poster" 'echo "<video poster=\"https://cdn.example.com/p.jpg\">" >> index.html'
   mutant "svg image tag" 'echo "<image href=\"https://cdn.example.com/p.jpg\" />" >> index.html'
-  mutant "unreadable index.html" 'chmod 000 index.html' "no @import"
+  mutant "missing index.html" 'rm index.html' "no @import"
+  mutant "index.html as directory" 'rm index.html && mkdir index.html' "no @import"
   mutant "unreadable styles.css" 'rm styles.css && mkdir styles.css' "no @import"
   mutant "css url(#id)" 'echo "a{fill:url(#accent)}" >> styles.css'
   mutant "styles.css as directory" 'rm styles.css && mkdir styles.css && echo "a{}" > styles.css/main.css'
