@@ -327,7 +327,7 @@ ctl() { finding D1; }
 { echo '<!--'; ctl; echo '-->'; } > "$f"
 expect "a finding inside an HTML comment does not count" 1 "no findings" "$f"
 { ctl; echo '<!--'; finding D1; echo '-->'; } > "$f"
-expect "a duplicate inside an HTML comment is ignored" 0 "" "$f"
+expect "a finding heading inside an HTML comment fails" 1 "heading inside an HTML comment that opened at line 9" "$f"
 { echo '<!-- one line -->'; ctl; } > "$f"
 expect "a one-line HTML comment ends on its own line" 0 "" "$f"
 { echo '<!--'; echo 'x'; echo '-->'; ctl; } > "$f"
@@ -422,16 +422,30 @@ expect "a double-backtick span with an opener hides no later finding" 1 "D2: mis
 expect "a double-backtick span does not end at a single backtick" 1 "D2: missing part Gap" "$f"
 { finding D1 "Fix=<!-- a \` b -->"; } > "$f"
 expect "a comment with a stray backtick is still a comment" 1 "D1: empty part Fix" "$f"
-# Prose outside a part may open a comment too.
+# Prose is not scanned. In Markdown, "<!--" with no "-->" outside an HTML
+# block is plain text, so the next heading is still checked.
 { finding D1; echo "Review notes <!-- pending"; echo; echo "### D2: t"; echo "- **Now**: n"; } > "$f"
-expect "an unclosed comment in standalone prose fails and names its line" 1 "comment opened at line 9 never closes" "$f"
-
+expect "an opener in standalone prose hides no later finding" 1 "D2: missing part Gap" "$f"
 { echo "Intro <!-- pending"; finding D1; } > "$f"
-expect "an unclosed comment before the first finding fails" 1 "comment opened at line 1 never closes" "$f"
+expect "an opener in prose before the first finding is plain text" 0 "" "$f"
 { finding D1 | sed '$d'; echo "> quote <!-- open"; } > "$f"
-expect "an unclosed comment on a block quote line fails" 1 "comment opened at line 8 never closes" "$f"
+expect "an opener on a block quote line is plain text" 0 "" "$f"
 { finding D1 | sed '$d'; echo "- **Note**: x <!-- open"; } > "$f"
-expect "an unclosed comment on an unknown part line fails" 1 "comment opened at line 8 never closes" "$f"
+expect "an opener on an unknown part line is plain text" 0 "" "$f"
+# Three prose forms that once hid D2. Each must now check D2.
+d2() { echo "### D2: Check comment endings"; echo "- **Now**: The parser consumes \`-->\`."; }
+{ finding D1; echo "    <!-- pending"; echo; d2; } > "$f"
+expect "an indented code line with an opener hides no finding" 1 "D2: missing part Gap" "$f"
+{ finding D1; echo 'Use \<!-- to start a comment.'; echo; d2; } > "$f"
+expect "an escaped opener hides no finding" 1 "D2: missing part Gap" "$f"
+{ finding D1; echo 'The example is `<!-- pending'; echo 'review`.'; echo; d2; } > "$f"
+expect "a code span across a line break hides no finding" 1 "D2: missing part Gap" "$f"
+# A stray opener in a part value fails when a finding heading follows inside it.
+{ finding D1 'Fix=use \<!-- to open' ; echo "### D2: t"; echo "- **Now**: n"; } > "$f"
+expect "a stray opener in a part value fails at the next heading" 1 "line 9: a finding heading inside an HTML comment that opened at line 4" "$f"
+# A real block comment around a finding fails on purpose.
+{ echo '<!--'; finding D1; echo '-->'; } > "$f"
+expect "a block comment around a finding fails on purpose" 1 "a finding heading inside an HTML comment that opened at line 1" "$f"
 
 # A file with problems names them. It is no parser failure.
 finding D1 "Fix=-" > "$f"

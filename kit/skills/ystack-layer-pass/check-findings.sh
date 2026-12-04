@@ -162,6 +162,9 @@ BEGIN {
   line = $0
   sub(/\r$/, "", line)
   if (incomment) {
+    # A finding heading inside a comment would go unchecked. Fail closed.
+    if (line ~ /^ ? ? ?###([ \t]|$)/)
+      fail("line " NR ": a finding heading inside an HTML comment that opened at line " openline "; close the comment or remove the opener")
     if (index(line, "-->") > 0) incomment = 0
     next
   }
@@ -215,7 +218,10 @@ BEGIN {
     }
     next
   }
-  if (!active) { opencut(line); next }
+  # Prose is not scanned. In Markdown, "<!--" with no "-->" outside an HTML
+  # block is plain text. Only part values and the left-margin block rule can
+  # open a comment.
+  if (!active) next
   if (trim(line) == "") { curpart = ""; next }
   if (line ~ /^- \*\*[^*]+\*\*:/) {
     s = line
@@ -223,17 +229,16 @@ BEGIN {
     p = index(s, "**")
     name = substr(s, 1, p - 1)
     curpart = ""
-    if (!(name in known)) opencut(substr(s, p + 3))
     if (name in known) {
       if (name in seen) fail(label ": part " name " given twice")
       else { seen[name] = 1; val[name] = opencut(substr(s, p + 3)); curpart = name }
     }
     next
   }
-  if (curpart == "") { opencut(line); next }
+  if (curpart == "") next
   # A thematic break, a block quote or another list item ends the part. It is
   # not a continuation.
-  if (line ~ /^ ? ? ?>/ || line ~ /^ ? ? ?([-*_][ \t]*)([-*_][ \t]*)([-*_][ \t]*)+$/ || line ~ /^([-*+]|[0-9]+[.)])([ \t]|$)/) { curpart = ""; opencut(line); next }
+  if (line ~ /^ ? ? ?>/ || line ~ /^ ? ? ?([-*_][ \t]*)([-*_][ \t]*)([-*_][ \t]*)+$/ || line ~ /^([-*+]|[0-9]+[.)])([ \t]|$)/) { curpart = ""; next }
   val[curpart] = val[curpart] " " opencut(line)
 }
 END {
