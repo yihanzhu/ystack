@@ -1,6 +1,8 @@
 #!/bin/bash
 # Checks that check-findings.sh accepts good findings files and names each problem.
 set -u
+# A caller may set git variables. They must not point our git calls at the caller's repository.
+for v in $(env | grep -o '^GIT_[A-Za-z0-9_]*'); do unset "$v"; done
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 tool="$root/kit/skills/ystack-layer-pass/check-findings.sh"
@@ -207,11 +209,11 @@ fi
 if ! "$tool" --help >&- 2> /dev/null; then pass "--help fails when it cannot write"; else fail "--help fails when it cannot write"; fi
 # The test script itself must stop when mktemp fails.
 if [ -z "${CHECK_FINDINGS_TEST_NESTED:-}" ]; then
-  mkdir "$scratch/failbin"
+  mkdir "$scratch/failbin" "$scratch/failcwd"
   printf '#!/bin/sh\nexit 1\n' > "$scratch/failbin/mktemp"
   chmod +x "$scratch/failbin/mktemp"
-  out=$(cd / && CHECK_FINDINGS_TEST_NESTED=1 PATH="$scratch/failbin:$PATH" /bin/bash "$root/tests/check-findings.test.sh" 2>&1); got=$?
-  if [ "$got" != 0 ] && [ ! -e /f.md ] && [ ! -e /repo ]; then pass "test stops when mktemp fails"; else fail "test stops when mktemp fails (exit $got)"; fi
+  out=$(cd "$scratch/failcwd" && CHECK_FINDINGS_TEST_NESTED=1 PATH="$scratch/failbin:$PATH" /bin/bash "$root/tests/check-findings.test.sh" 2>&1); got=$?
+  if [ "$got" != 0 ] && [ -z "$(ls -A "$scratch/failcwd")" ]; then pass "test stops when mktemp fails"; else fail "test stops when mktemp fails (exit $got)"; fi
 fi
 
 # Usage and unreadable files.
@@ -318,6 +320,68 @@ if [ "$got" = 1 ] && printf '%s' "$out" | grep -q 'missing part Now' && printf '
 else
   fail "file and target problems both show (exit $got): $out"
 fi
+
+# Markdown structure that renders differently from the plain line.
+bt=$(printf '\140')
+ctl() { finding D1; }
+{ echo '<!--'; ctl; echo '-->'; } > "$f"
+expect "a finding inside an HTML comment does not count" 1 "no findings" "$f"
+{ ctl; echo '<!--'; finding D1; echo '-->'; } > "$f"
+expect "a duplicate inside an HTML comment is ignored" 0 "" "$f"
+{ echo '<!-- one line -->'; ctl; } > "$f"
+expect "a one-line HTML comment ends on its own line" 0 "" "$f"
+{ echo '<!--'; echo 'x'; echo '-->'; ctl; } > "$f"
+expect "a finding after an HTML comment counts" 0 "" "$f"
+{ ctl; echo "${bt}${bt}${bt}bash${bt}${bt}${bt}"; echo; echo '### C2: Missing every part'; } > "$f"
+expect "three backticks in an inline code span are no fence" 1 "C2: missing part" "$f"
+{ ctl; echo "~~~bash${bt}x${bt}"; echo '### C2: hidden'; echo '~~~'; } > "$f"
+expect "a tilde fence may hold a backtick in its info line" 0 "" "$f"
+{ ctl; echo; echo '  ### D1: duplicate'; } > "$f"
+expect "a heading indented by two spaces counts" 1 "D1: ID repeats" "$f"
+{ ctl; echo; echo '    ### D1: duplicate'; } > "$f"
+expect "a heading indented by four spaces is code" 0 "" "$f"
+{ finding D1 | sed 's/^### D1: A title$/### D1: ###/'; } > "$f"
+expect "closing hashes leave no title" 1 "needs a colon and a title" "$f"
+{ finding D1 | sed 's/^### D1: A title$/### D1: A title ##/'; } > "$f"
+expect "closing hashes after a title are fine" 0 "" "$f"
+for brk in '-' '---' '- - -' '***' '___' '*'; do
+  { finding D1 Fix=- | sed 's/^- \*\*Layer\*\*/- **Fix**:\n'"$(printf '%s' "$brk" | sed 's/[*&\\]/\\&/g')"'\n- **Layer**/'; } > "$f"
+  expect "empty Fix followed by '$brk'" 1 "empty part Fix" "$f"
+done
+
+# The wc command must not matter: a failing wc must not certify a file.
+mkdir "$scratch/wcbin"
+printf '#!/bin/sh\nexit 1\n' > "$scratch/wcbin/wc"
+chmod +x "$scratch/wcbin/wc"
+printf '# Only prose\n' > "$f"
+out=$(PATH="$scratch/wcbin:$PATH" "$tool" "$f" 2>&1); got=$?
+if [ "$got" = 1 ] && printf '%s' "$out" | grep -q 'no findings' && ! printf '%s' "$out" | grep -q 'check-findings: ok'; then
+  pass "a failing wc does not certify a file"
+else
+  fail "a failing wc does not certify a file (exit $got): $out"
+fi
+
+# A base with a trailing newline is not a SHA.
+finding D1 > "$f"
+expect "base with a trailing newline" 1 "7 to 64 hex" "$f" --target "$repo" --base "$head3"$'\n'
+
+# A file name with an equals sign is a file, not an awk assignment.
+mkdir "$scratch/eq"
+printf '# No findings\n' > "$scratch/eq/review=December.md"
+out=$(cd "$scratch/eq" && "$tool" 'review=December.md' 2>&1 < "$f"); got=$?
+if [ "$got" = 1 ] && printf '%s' "$out" | grep -q 'no findings'; then pass "a file name with = is read as a file"; else fail "a file name with = is read as a file (exit $got): $out"; fi
+
+# git warnings on stderr must not count as tracked changes.
+mkdir "$scratch/warnbin"
+real_git=$(command -v git)
+printf '#!/bin/sh\necho "warning: launcher noise" >&2\nexec "%s" "$@"\n' "$real_git" > "$scratch/warnbin/git"
+chmod +x "$scratch/warnbin/git"
+expect_path() { local out got; out=$(PATH="$scratch/warnbin:$PATH" "$tool" "$f" --target "$repo" --base "$head3" 2>&1); got=$?; if [ "$got" = 0 ]; then pass "git stderr noise does not block a clean target"; else fail "git stderr noise does not block a clean target: $out"; fi; }
+expect_path
+
+# The template in SKILL.md must pass the check when copied as it is.
+awk '/^```text$/ {on=1; next} /^```$/ {if (on) exit} on' "$root/kit/skills/ystack-layer-pass/SKILL.md" > "$f"
+expect "the SKILL.md template passes the check" 0 "" "$f"
 
 # The skill names the script.
 if grep -q 'check-findings.sh' "$root/kit/skills/ystack-layer-pass/SKILL.md"; then

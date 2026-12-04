@@ -118,6 +118,16 @@ BEGIN {
 {
   line = $0
   sub(/\r$/, "", line)
+  if (incomment) {
+    if (index(line, "-->") > 0) incomment = 0
+    next
+  }
+  if (fchar == "" && line ~ /^ ? ? ?<!--/) {
+    # An HTML block ends at the first line that holds -->.
+    if (index(line, "-->") == 0) incomment = 1
+    curpart = ""
+    next
+  }
   if (fchar != "") {
     if (match(line, /^ ? ? ?(```+|~~~+)[ \t]*$/)) {
       f = line
@@ -127,7 +137,8 @@ BEGIN {
     }
     next
   }
-  if (match(line, /^ ? ? ?(```+|~~~+)/)) {
+  if (match(line, /^ ? ? ?(```+|~~~+)/) && !(substr(line, RSTART + RLENGTH - 1, 1) == "`" && index(substr(line, RSTART + RLENGTH), "`") > 0)) {
+    # The info string of a backtick fence holds no backtick; else it is a code span.
     f = substr(line, RSTART, RLENGTH)
     sub(/^ +/, "", f)
     fchar = substr(f, 1, 1)
@@ -135,12 +146,15 @@ BEGIN {
     curpart = ""
     next
   }
-  if (line ~ /^#+([ \t]|$)/) {
+  if (line ~ /^ ? ? ?#+([ \t]|$)/) {
     flush()
     curpart = ""
-    if (line ~ /^###([ \t]|$)/) {
+    if (line ~ /^ ? ? ?###([ \t]|$)/) {
       rest = line
+      sub(/^ +/, "", rest)
       sub(/^###[ \t]*/, "", rest)
+      # Closing hashes are no part of the title.
+      sub(/[ \t]+#+[ \t]*$/, "", rest)
       p = index(rest, ":")
       idtext = trim(p == 0 ? rest : substr(rest, 1, p - 1))
       title = (p == 0) ? "" : trim(substr(rest, p + 1))
@@ -173,40 +187,45 @@ BEGIN {
     next
   }
   if (curpart == "") next
-  # Another list item at the left margin ends the part. It is not a continuation.
-  if (line ~ /^([-*+]|[0-9]+[.)])[ \t]/) { curpart = ""; next }
+  # A thematic break or another list item ends the part. It is not a continuation.
+  if (line ~ /^ ? ? ?([-*_][ \t]*)([-*_][ \t]*)([-*_][ \t]*)+$/ || line ~ /^([-*+]|[0-9]+[.)])([ \t]|$)/) { curpart = ""; next }
   val[curpart] = val[curpart] " " line
 }
 END {
   flush()
   if (count == 0) fail("no findings; a finding starts with a line \"### ID: title\"")
 }
-' "$file")
+' < "$file")
 awk_status=$?
 if [ "$awk_status" -ne 0 ]; then
   problem "the parser failed (exit $awk_status); the file is not checked"
 fi
 if [ -n "$found" ]; then
-  # Count first. Then print through a pipe, which needs no temporary file.
-  problems=$((problems + $(printf '%s\n' "$found" | wc -l)))
-  printf '%s\n' "$found" | sed 's/^/check-findings: /' >&2
+  # A here-string runs the loop in this shell, so the count survives.
+  while IFS= read -r line; do
+    problem "$line"
+  done <<< "$found"
 fi
 
 if [ "$have_target" = true ]; then
+  # Check the raw value. Command substitution would strip a trailing newline.
+  base_ok=true
+  case $base in *[!0-9a-fA-F]*) base_ok=false ;; esac
+  [ "${#base}" -ge 7 ] && [ "${#base}" -le 64 ] || base_ok=false
   base_lc=$(printf '%s' "$base" | tr 'A-F' 'a-f')
   head=""
   if [ "$(git -C "$target" rev-parse --is-inside-work-tree 2> /dev/null)" != true ]; then
     problem "target is not a git work tree: $target"
   elif ! head=$(git -C "$target" rev-parse --verify HEAD 2> /dev/null); then
     problem "target has no HEAD commit: $target"
-  elif ! printf '%s' "$base_lc" | grep -Eq '^[0-9a-f]{7,64}$'; then
-    problem "base must be 7 to 64 hex characters: $base"
+  elif [ "$base_ok" != true ]; then
+    problem "base must be 7 to 64 hex characters: $(printf '%s' "$base" | tr '\n' ' ')"
   else
     case $head in
       "$base_lc"*) ;;
       *) problem "target HEAD is $head, not base $base" ;;
     esac
-    if ! changed=$(git --no-optional-locks -C "$target" status --porcelain --untracked-files=no 2>&1); then
+    if ! changed=$(git --no-optional-locks -C "$target" status --porcelain --untracked-files=no 2> /dev/null); then
       problem "git status failed in $target"
     elif [ -n "$changed" ]; then
       problem "target has changes to tracked files; the review must change no code: $(printf '%s' "$changed" | head -n 3 | tr '\n' ';')"

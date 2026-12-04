@@ -43,7 +43,7 @@ Give each finding an ID: the layer letter and a number (D1, C2, V1, R1, P1). Wri
 - **Fix**: the change.
 - **Layer**: the layer that the fix goes into.
 - **Cost**: small, medium or large. Name any new dependency.
-- **Recommendation**: do, do later, or do not. A reason may follow after a period or a dash.
+- **Recommendation**: do. Write one of: do, do later or do not. A reason may follow after a period or a dash.
 - **Owner decision**: optional. Needed when the fix costs money, changes an earlier owner decision, or needs a judgment that no check can make.
 ```
 
