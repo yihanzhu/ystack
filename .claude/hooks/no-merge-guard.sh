@@ -78,15 +78,18 @@ next_quote="^([^\"']*)(\"([^\"\\\\]|\\\\.)*\"|'[^']*')"
 # HEAD, so "$M" counts, or gh api fields or an input file with no method, as gh
 # then sends a POST.
 is_write() {
-  local rest=$1 has_method=false match value before
+  local rest=$1 has_method=false match flag value before
   while [[ $rest =~ $method_re ]]; do
     match=${BASH_REMATCH[0]}
+    flag=${BASH_REMATCH[2]}
     value=${BASH_REMATCH[4]}
     before=${rest%%"$match"*}
     before=${before%"${before##*[![:space:]]}"}
     rest=${rest#*"$match"}
     [[ $value =~ $read_method ]] || return 0
     [[ $before =~ $value_opt ]] && continue
+    # In -tXGET, -t takes XGET as its value.
+    [[ $flag == -*[HqtpfF]*X ]] && continue
     has_method=true
   done
   ! $has_method && [[ $1 =~ $gh_api ]] && [[ $1 =~ $field_re ]]

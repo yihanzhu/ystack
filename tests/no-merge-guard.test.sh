@@ -166,6 +166,8 @@ expect 'settings read with a quoted -X flag and a quoted field' 0 "$(command_inp
 expect 'settings write with -XGET as a template value' 2 "$(command_input 'gh api repos/o/r -f description=x --template '\''-XGET'\''')"
 expect 'settings write with -X GET as a jq value' 2 "$(command_input 'gh api repos/o/r -f description=x -q '\''-X GET'\''')"
 expect 'settings write with -XGET as a grouped header value' 2 "$(command_input 'gh api repos/o/r -f description=x -iH -XGET')"
+expect 'settings write with XGET as a grouped template value' 2 "$(command_input 'gh api repos/o/r/hooks -tXGET -f marker=test')"
+expect 'ruleset read with grouped -iXGET' 0 "$(command_input 'gh api -iXGET repos/o/r/rulesets -f q=x')"
 expect 'settings write with -XGET after two spaces' 2 "$(command_input 'gh api repos/o/r -f description=x --template  '\''-XGET'\''')"
 expect 'ruleset DELETE after an option-like template value' 2 "$(command_input 'gh api --template '\''-q'\'' -X DELETE repos/o/r/rulesets/1')"
 expect 'GET after an option-like value fails closed' 2 "$(command_input 'gh api --template '\''-q'\'' -X GET repos/o/r/rulesets -f per_page=1')"
