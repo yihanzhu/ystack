@@ -28,7 +28,9 @@ title=$(sed -n 1p <<< "$text")
 # GitHub does not show HTML comments, so their text does not count. In fenced
 # code a comment marker is plain text. Both awk programs read fences the same
 # way: a fence closes only on a run of the same character, at least as long,
-# and a backtick run with another backtick after it is inline code.
+# and a backtick run with another backtick after it is inline code. Text after a
+# comment that starts a line, or that ends on it, is not a heading or a fence on
+# GitHub, so a backslash goes before it.
 body=$(sed 1,2d <<< "$text" | awk '
   !hidden && /^ ? ? ?(```|~~~)/ {
     line = $0; sub(/^ */, "", line); c = substr(line, 1, 1); n = 0
@@ -39,7 +41,7 @@ body=$(sed 1,2d <<< "$text" | awk '
   }
   fc != "" { print; next }
   {
-    line = $0; out = ""
+    line = $0; out = ""; lead = hidden || line ~ /^ ? ? ?<!--/
     while (1) {
       if (hidden) {
         i = index(line, "-->"); if (!i) { line = ""; break }
@@ -48,6 +50,7 @@ body=$(sed 1,2d <<< "$text" | awk '
       i = index(line, "<!--"); if (!i) { out = out line; break }
       out = out substr(line, 1, i - 1); line = substr(line, i + 4); hidden = 1
     }
+    if (lead && out ~ /[^[:space:]]/) out = "\\" out
     print out
   }')
 list=$(mktemp) || exit 2

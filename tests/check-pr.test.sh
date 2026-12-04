@@ -129,6 +129,8 @@ expect '"Open findings:" with no list fails' 1 'the open findings' code \
   < <(reviewed "$head_id" | swap "$findings" 'Open findings:')
 expect '"Open findings, not fixed:" with no list fails' 1 'the open findings' code \
   < <(reviewed "$head_id" | swap "$findings" 'Open findings, not fixed:')
+expect 'a comment is no list of open findings' 1 'the open findings' code \
+  < <(reviewed "$head_id" | swap "$findings" 'Open findings:\n<!-- none yet -->')
 expect '"Open findings:" and a list counts' 0 '' code \
   < <(reviewed "$head_id" | swap "$findings" 'Open findings:\n\n- A gap.')
 expect '"Open findings: none." counts' 0 '' code \
@@ -183,6 +185,12 @@ expect 'a fence of the other character does not close it' 1 'a section headed' c
   < <(reviewed "$head_id" | swap "$heading" "\`\`\`\\n~~~\\n$heading\\n\`\`\`")
 expect 'a shorter fence does not close a longer one' 1 'a section headed' code \
   < <(reviewed "$head_id" | swap "$heading" "\`\`\`\`\\n\`\`\`\\n$heading\\n\`\`\`\`")
+expect 'a heading after a comment on its line is no heading' 1 'a section headed' code \
+  < <(reviewed "$head_id" | swap "$heading" "<!-- note -->$heading")
+expect 'a heading on the line where a comment ends is no heading' 1 'a section headed' code \
+  < <(reviewed "$head_id" | swap "$heading" "<!--\\nnote\\n-->$heading")
+expect 'a fence after a comment on its line opens no fence' 1 'The runtime reported' code \
+  < <(reviewed "$head_id" | swap "$heading" "$heading\\n<!-- -->\`\`\`\\n## Other")
 expect 'a fence line with text after it does not close the fence' 0 '' code \
   < <(reviewed "$head_id" | swap "$heading" "\`\`\`\\n\`\`\` x\\n<!--\\n\`\`\`\\n\\n$heading")
 expect 'a fence line with text after it does not end the section' 0 '' code \
