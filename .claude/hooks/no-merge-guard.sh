@@ -2,9 +2,8 @@
 # PreToolUse guard for Bash, live in every Claude Code session opened in a
 # ystack checkout. It blocks PR merges, pushes to main, and changes to rulesets,
 # branch protection, the default branch, Actions secrets and variables, and
-# repository settings. Exit 2 blocks the command. The
-# session that wrote a PR never merges it; a reviewing session outside this repo
-# merges approved PRs (AGENTS.md, "The owner's OK").
+# repository settings. Exit 2 blocks the command. The session that wrote a PR
+# never merges it; a reviewing session outside this repo merges approved PRs.
 #
 # It runs on every Bash call, so it uses bash tests and no subprocess after jq.
 
