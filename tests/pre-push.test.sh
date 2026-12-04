@@ -2,8 +2,9 @@
 # Checks .githooks/pre-push in a scratch repository whose check scripts are stubs
 # that log their arguments.
 set -u
-# shellcheck disable=SC2046 # One variable name per word.
-unset $(git rev-parse --local-env-vars)
+vars=$(git rev-parse --local-env-vars) || exit 1
+# shellcheck disable=SC2086 # One variable name per word.
+unset $vars
 
 hook="$(git rev-parse --show-toplevel)/.githooks/pre-push"
 scratch=$(mktemp -d) || exit 1
@@ -84,12 +85,18 @@ g tag -a -m t v1
 expect_push 'an annotated tag of the checked-out commit is scanned' ok \
   "scan range $main_sha $four"$'\n'"check" v1
 
-git clone -q "$scratch/origin.git" "$scratch/other"
-git -C "$scratch/other" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m elsewhere
-git -C "$scratch/other" push -q origin HEAD:refs/heads/later
-# Git sends the refs by name, so later comes after feature.
-expect_push 'each ref finds its own base' ok \
-  "scan range $three $four"$'\n'"scan range $main_sha $four"$'\n'"check" --force feature HEAD:refs/heads/later
+# Git does not promise the order of the refs, so the hook gets them directly:
+# one the remote has here, then one whose remote commit is not here.
+: > "$log"
+unknown=1111111111111111111111111111111111111111
+if printf '%s\n' "refs/heads/feature $four refs/heads/feature $three" \
+  "refs/heads/later $four refs/heads/later $unknown" |
+  (cd "$scratch/work" && .githooks/pre-push origin "$scratch/origin.git") > /dev/null 2>&1 &&
+  [ "$(cat "$log")" = "scan range $three $four"$'\n'"scan range $main_sha $four"$'\n'"check" ]; then
+  pass 'each ref finds its own base'
+else
+  fail "each ref finds its own base: log [$(tr '\n' ';' < "$log")]"
+fi
 
 echo five > "$scratch/work/a.txt"
 g commit -q -am five
@@ -97,7 +104,7 @@ five=$(g rev-parse HEAD)
 : > "$log"
 # Git runs a relative hooksPath from the current folder, so push from the checkout.
 if (cd "$scratch/work" && GIT_DIR=$scratch/work/.git git push -q origin feature > /dev/null 2>&1) &&
-  [ "$(cat "$log")" = "scan range $four $five"$'\n'"check" ]; then
+  [ "$(cat "$log")" = "scan range $three $five"$'\n'"check" ]; then
   pass 'the checks run without GIT_DIR'
 else
   fail "the checks run without GIT_DIR: log [$(tr '\n' ';' < "$log")]"

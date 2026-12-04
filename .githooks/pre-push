@@ -6,14 +6,15 @@
 # The checks make scratch repositories. Git's own variables, such as GIT_DIR
 # from `git --git-dir`, would point them at this one. Without them, the hook
 # finds its repo from its own path, as scripts/check.sh does.
-# shellcheck disable=SC2046 # One variable name per word.
-unset $(git rev-parse --local-env-vars)
+vars=$(git rev-parse --local-env-vars) || exit 1
+# shellcheck disable=SC2086 # One variable name per word.
+unset $vars
 if ! root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel) || ! cd "$root"; then
   echo "pre-push: cannot find the checkout of $0. Push from inside it." >&2
   exit 1
 fi
 remote=$1
-refs=$(cat)
+refs=$(cat) || exit 1
 
 # Prints the checked-out commit when no tracked file differs from it.
 clean_head() {

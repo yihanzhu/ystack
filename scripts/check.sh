@@ -25,8 +25,9 @@ done
 
 # The tests make scratch repositories. Git's own variables, such as GIT_DIR
 # from a hook, would point them at this one.
-# shellcheck disable=SC2046 # One variable name per word.
-unset $(git rev-parse --local-env-vars)
+vars=$(git rev-parse --local-env-vars) || exit 2
+# shellcheck disable=SC2086 # One variable name per word.
+unset $vars
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
 
@@ -47,7 +48,10 @@ fi
 # CI checks out a fresh copy without them and scans in its guard job instead.
 echo "== git hooks"
 hooks_ok=true
-not_run=$(git ls-files -s -- .githooks | awk '$1 != "100755" { print $4 }')
+# The file on disk counts too: with core.fileMode off, the index keeps 100755.
+not_run=$(git ls-files -s -- .githooks | while read -r mode _ _ file; do
+  [ "$mode" = 100755 ] && [ -x "$file" ] || echo "$file"
+done)
 if [ -n "$not_run" ]; then
   echo "Git skips a hook that is not executable: ${not_run//$'\n'/ }. Run: git update-index --chmod=+x FILE"
   hooks_ok=false
