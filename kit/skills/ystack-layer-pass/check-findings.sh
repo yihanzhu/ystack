@@ -106,10 +106,20 @@ function nocomment(s,   a, e) {
   }
   return s
 }
+# Replaces each one-line code span with a word. A marker inside a code span is
+# no marker, and a part that holds only a code span still has content.
+function nocode(s,   a, e) {
+  while ((a = index(s, "`")) > 0) {
+    e = index(substr(s, a + 1), "`")
+    if (e == 0) break
+    s = substr(s, 1, a - 1) "code" substr(s, a + e + 1)
+  }
+  return s
+}
 function opencut(s,   a) {
-  s = nocomment(s)
+  s = nocomment(nocode(s))
   a = index(s, "<!--")
-  if (a > 0) { incomment = 1; s = substr(s, 1, a - 1) }
+  if (a > 0) { incomment = 1; openline = NR; s = substr(s, 1, a - 1) }
   return s
 }
 function flush(   i, n, v) {
@@ -144,7 +154,7 @@ BEGIN {
   }
   if (fchar == "" && line ~ /^ ? ? ?<!--/) {
     # An HTML block ends at the first line that holds -->.
-    if (index(line, "-->") == 0) incomment = 1
+    if (index(line, "-->") == 0) { incomment = 1; openline = NR }
     curpart = ""
     next
   }
@@ -214,6 +224,7 @@ BEGIN {
 }
 END {
   flush()
+  if (incomment) fail("an HTML comment opened at line " openline " never closes; the lines after it are not checked")
   if (count == 0) fail("no findings; a finding starts with a line \"### ID: title\"")
   exit (nprob > 0 ? 1 : 0)
 }

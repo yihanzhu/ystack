@@ -404,6 +404,14 @@ expect "a continuation line can open a multiline comment" 0 "" "$f"
 { echo "### D1: t"; echo "- **Now**: n"; echo "- **Gap**: g"; echo "- **Fix**: f"; echo "> quote"; echo "- **Layer**: l"; echo "- **Cost**: small"; echo "- **Recommendation**: do"; } > "$f"
 expect "a block quote after a filled part leaves it filled" 0 "" "$f"
 
+# A comment opener inside a code span is no comment.
+{ echo "### D1: t"; echo "- **Now**: n"; echo "- **Gap**: g"; echo "- **Fix**: use \`<!--\` to open"; echo "- **Layer**: l"; echo "- **Cost**: small"; echo "- **Recommendation**: do"; echo "### D2: t2"; echo "- **Now**: n"; } > "$f"
+expect "a code span with a comment opener hides no later finding" 1 "D2: missing part Gap" "$f"
+{ echo "### D1: t"; echo "- **Now**: n"; echo "- **Gap**: g"; echo "- **Fix**: x <!-- never closed"; echo "- **Layer**: l"; echo "- **Cost**: small"; echo "- **Recommendation**: do"; } > "$f"
+expect "an unclosed comment fails and names its line" 1 "comment opened at line 4 never closes" "$f"
+{ echo "### D1: t"; echo "- **Now**: n"; echo "- **Gap**: g"; echo "- **Fix**: \`only code\`"; echo "- **Layer**: l"; echo "- **Cost**: small"; echo "- **Recommendation**: do"; } > "$f"
+expect "a part that is only a code span counts as content" 0 "" "$f"
+
 # A file with problems names them. It is no parser failure.
 finding D1 "Fix=-" > "$f"
 out=$("$tool" "$f" 2>&1)
