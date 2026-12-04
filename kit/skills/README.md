@@ -1,13 +1,7 @@
 # Kit skills
 
-Each folder here holds one skill: a `SKILL.md` whose `name` matches the folder,
-which starts with `ystack-`. `kit/install.sh` links every folder into
-`~/.claude/skills` and `~/.agents/skills`, so Claude Code and Codex both find it.
+Each folder here is one skill. `kit/install.sh` links it for Claude Code and
+Codex, and `tests/agent-files.test.sh` checks its name.
 
-Skills change only through PRs. A skill holds no run records, session IDs,
-private links or machine values. The public-repo check blocks machine values and
-the owner's listed terms. Review keeps out run records, session IDs and private
-links.
-
-ymemory's nightly distill never writes here. It only proposes skill candidates
-inside ymemory, and a PR here turns a candidate into a skill.
+A skill holds no run records and no private links. ymemory's nightly distill
+only proposes skill candidates; a PR here turns one into a skill.
