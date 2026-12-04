@@ -138,9 +138,12 @@ find_git_root() {
 # file and its folder, by the given name and by the real name. A relative name
 # counts from the Git root of the tool folder, from this checkout and from the
 # tool folder. The Git root may be another checkout than this one.
+# A list file that starts with ~ has two readings. A shell expands the ~. The
+# check script does not expand it, so it reads a folder named ~ below the base.
+# Both readings count.
 term_paths=()
 shield_terms() {
-  local f base
+  local f base g
   term_paths=()
   find_git_root
   for f in "$default_list" "$list_file"; do
@@ -151,6 +154,15 @@ shield_terms() {
       term_paths+=("$canon_out" "${canon_out%/*}")
       canon "${f%/*}" "$base"
       term_paths+=("$canon_out")
+      case $f in
+        '~'*)
+          g=./$f
+          canon "$g" "$base"
+          term_paths+=("$canon_out" "${canon_out%/*}")
+          canon "${g%/*}" "$base"
+          term_paths+=("$canon_out")
+          ;;
+      esac
     done
   done
 }
