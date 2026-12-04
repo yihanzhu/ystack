@@ -1,5 +1,6 @@
 #!/bin/bash
 # Runs every check in this repo. It runs them all, then exits 1 if any failed.
+# The pre-push hook runs it on each pushed commit.
 #
 #   scripts/check.sh                    all checks
 #   scripts/check.sh --skip-tree        all but the tree scan, for the CI checks job
@@ -36,6 +37,16 @@ elif [ "$got" != "$shellcheck_version" ]; then
   failed+=("shellcheck version")
 elif ! git ls-files -z -- '*.sh' .githooks | xargs -0 -r shellcheck -x -S style; then
   failed+=(shellcheck)
+fi
+
+# The commit and push hooks run the public-repo check only when Git uses them.
+# CI checks out a fresh copy without them and scans in its guard job instead.
+echo "== git hooks"
+if [ -n "${GITHUB_ACTIONS:-}" ]; then
+  echo "skipped in CI"
+elif [ "$(git config core.hooksPath)" != .githooks ]; then
+  echo "Git does not run this repo's hooks. Run: git config core.hooksPath .githooks"
+  failed+=("git hooks")
 fi
 
 # The public-repo test needs the pinned gitleaks. This also installs it in CI.

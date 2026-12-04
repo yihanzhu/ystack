@@ -1,0 +1,33 @@
+#!/bin/sh
+# Before a push: scans each new commit with the public-repo check, then runs
+# every check on the pushed commit. CI scans a branch only once it has a PR, and
+# the branch is public as soon as it is pushed. `git push --no-verify` skips this.
+root=$(git rev-parse --show-toplevel) || exit 1
+head=$(git rev-parse HEAD) || exit 1
+remote=$1
+pushed=false
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case $local_sha in *[!0]*) ;; *) continue ;; esac # a deletion pushes no commit
+  if [ "$local_sha" != "$head" ]; then
+    echo "pre-push: $local_ref is not the checked-out commit. Push it from its own checkout, so its checks run." >&2
+    exit 1
+  fi
+  case $remote_sha in
+    *[!0]*) git cat-file -e "$remote_sha^{commit}" 2> /dev/null && base=$remote_sha ;;
+    *) base= ;;
+  esac
+  if [ -z "$base" ]; then
+    base=$(git merge-base "$local_sha" "refs/remotes/$remote/main" 2> /dev/null) || {
+      echo "pre-push: no $remote/main to compare $remote_ref with. Run git fetch $remote first." >&2
+      exit 1
+    }
+  fi
+  "$root/scripts/check-public.sh" range "$base" "$local_sha" || exit 1
+  pushed=true
+done
+$pushed || exit 0
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  echo "pre-push: the checks run on the work tree. Commit or stash your changes first." >&2
+  exit 1
+fi
+exec "$root/scripts/check.sh"

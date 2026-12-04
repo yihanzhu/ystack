@@ -29,7 +29,7 @@ Read [`NORTH_STAR.md`](NORTH_STAR.md) for the purpose and rules, and
 | `scripts/check-public.sh` | Blocks the owner's blocked terms, secrets and machine-specific values. The term list is never committed. |
 | `scripts/check.sh` | Runs every check in this repo: shellcheck, the tests and the public-repo tree scan. |
 | `scripts/get-gitleaks.sh` | Gets the pinned secret scanner and checks its digest. |
-| `.githooks/` | Runs the public-repo check before each commit, and refreshes the kit after each pull. |
+| `.githooks/` | Runs the public-repo check before each commit. Before each push, scans the new commits and runs every check. Refreshes the kit after each pull. |
 | `tests/` | Tests for the checks. |
 | `.github/workflows/ci.yml` | The `ci` check that `main` requires. |
 | `website/` | The landing page at ystack.yihanzhu.com. |

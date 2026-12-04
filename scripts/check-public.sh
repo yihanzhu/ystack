@@ -80,7 +80,7 @@ load_terms() {
     raw=$YSTACK_BLOCKED_TERMS
   else
     file=${YSTACK_BLOCKED_TERMS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/ystack/blocked-terms.txt}
-    [ -f "$file" ] || setup_error "no term list. See AGENTS.md."
+    [ -f "$file" ] || setup_error "no term list. Put the owner's terms, one per line, in ~/.config/ystack/blocked-terms.txt or the file that YSTACK_BLOCKED_TERMS_FILE names."
     raw=$(cat -- "$file") || setup_error "cannot read the term list."
   fi
   printf '%s\n' "$raw" > "$work/raw" || setup_error "cannot write a scratch file."
