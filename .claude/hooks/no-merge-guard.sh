@@ -71,6 +71,8 @@ gh_api='gh[[:space:]]+api'
 # Grouped short flags count too, as in -iH. A value can look like an option, so
 # only a read method is skipped there: any other method still counts as a write.
 value_opt="(^|[[:space:]])(-[A-Za-z]*[HqtpfF]|--header|--hostname|--input|--jq|--template|--preview|--cache|--field|--raw-field)\$"
+# A redirection at the end of a text. Bash removes it before gh reads the words.
+redirection="[0-9]*(<<[<-]?|&>>|&>|>>|>[|&]|<[&>]|[<>])[[:space:]]*[^[:space:]<>]*\$"
 # The text up to the next quoted string, and that string, read from the left.
 next_quote="^([^\"']*)(\"([^\"\\\\]|\\\\.)*\"|'[^']*')"
 
@@ -85,6 +87,11 @@ is_write() {
     value=${BASH_REMATCH[4]}
     before=${rest%%"$match"*}
     before=${before%"${before##*[![:space:]]}"}
+    # In -t 2>/dev/null -XGET, -t still takes -XGET as its value.
+    while [[ $before =~ $redirection ]]; do
+      before=${before:0:${#before}-${#BASH_REMATCH[0]}}
+      before=${before%"${before##*[![:space:]]}"}
+    done
     rest=${rest#*"$match"}
     [[ $value =~ $read_method ]] || return 0
     [[ $before =~ $value_opt ]] && continue
