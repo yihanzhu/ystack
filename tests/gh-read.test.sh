@@ -144,6 +144,14 @@ expect_error() {
 }
 expect_error '--owner LOGIN is required' --from-json "$scratch/owner.json"
 expect_error '--owner LOGIN is required' --repo o/r 7
+# The environment is no fallback owner.
+got=$(YSTACK_OWNER=stranger "$read_item" --from-json "$scratch/owner.json" 2>&1 >/dev/null)
+status=$?
+if [ "$status" -eq 2 ] && [[ $got == *'--owner LOGIN is required'* ]]; then
+  pass 'YSTACK_OWNER is no fallback for a missing --owner'
+else
+  fail "YSTACK_OWNER is no fallback for a missing --owner (exit $status)"
+fi
 expect_error 'needs LOGIN' --from-json "$scratch/owner.json" --owner
 expect_error 'bad owner login' --owner bad/login --from-json "$scratch/owner.json"
 expect_error 'bad owner login' --owner -x --from-json "$scratch/owner.json"
