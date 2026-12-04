@@ -2,6 +2,8 @@
 # Before a push: scans each new commit with the public-repo check, then runs
 # every check on the pushed commit. CI scans a branch only once it has a PR, and
 # the branch is public as soon as it is pushed. `git push --no-verify` skips this.
+# The full checks take one to two minutes, so an agent should give git push a
+# timeout of at least five minutes.
 
 # The checks make scratch repositories. Git's own variables, such as GIT_DIR
 # from `git --git-dir`, would point them at this one. Without them, the hook
@@ -62,4 +64,13 @@ if [ "$now" != "$head" ]; then
   echo "pre-push: the checked-out commit changed during the scan. Push again." >&2
   exit 1
 fi
-exec "$root/scripts/check.sh"
+# A passing run prints one line. The full output is long and fills an agent's
+# context. A failing run prints all of it.
+if out=$("$root/scripts/check.sh" 2>&1); then
+  echo "pre-push: all checks passed."
+else
+  status=$?
+  printf '%s\n' "$out"
+  echo "pre-push: checks failed; the push stops." >&2
+  exit "$status"
+fi

@@ -25,6 +25,8 @@ cp "$hook" "$scratch/work/.githooks/pre-push"
 cat > "$scratch/work/scripts/check.sh" <<'STUB'
 #!/bin/sh
 echo "check${GIT_DIR:+ with GIT_DIR}" >> "$STUB_LOG"
+echo "stub check output"
+echo "stub check error" >&2
 exit "${CHECK_EXIT:-0}"
 STUB
 cat > "$scratch/work/scripts/check-public.sh" <<'STUB'
@@ -72,6 +74,21 @@ g commit -q -am four
 four=$(g rev-parse HEAD)
 CHECK_EXIT=1 expect_push 'a failing check stops the push' refused \
   "scan range $three $four"$'\n'"check" feature
+# A passing push prints one line. A failing check prints its output.
+out=$(g push -q origin HEAD:refs/heads/quiet 2>&1)
+if [ "$out" = 'pre-push: all checks passed.' ]; then
+  pass 'a passing push prints one line, not the check output'
+else
+  fail "a passing push prints one line, not the check output: [$out]"
+fi
+out=$(CHECK_EXIT=3 g push -q origin HEAD:refs/heads/loud 2>&1)
+case $out in
+  *'stub check output'*'stub check error'*'pre-push: checks failed; the push stops.'*)
+    pass 'a failing check prints its output and stops the push' ;;
+  *) fail "a failing check prints its output and stops the push: [$out]" ;;
+esac
+g push -q origin :quiet 2> /dev/null
+
 SCAN_EXIT=1 expect_push 'a failing scan stops the push before the checks' refused \
   "scan range $three $four" feature
 
