@@ -57,12 +57,18 @@ done < <(find -L kit/skills -mindepth 1 -maxdepth 1 -type d | sort)
 # follows a linked skill folder; grep -R does not on macOS.
 skill_files=()
 if listed=$(find -L kit/skills -type f); then
-  while IFS= read -r file; do
-    skill_files+=("$file")
-  done <<< "$listed"
+  # Split in memory: a here-string needs a temporary file in bash 3.2, and a
+  # failed one would leave nothing to scan.
+  set -f
+  IFS=$'\n'
+  # shellcheck disable=SC2206 # Splitting on line breaks is the point; set -f stops globbing.
+  skill_files=($listed)
+  IFS=$' \t\n'
+  set +f
 else
   fail 'kit/skills can be listed'
 fi
+[ "${#skill_files[@]}" -gt 0 ] || fail 'kit/skills holds files to scan'
 hits=$(grep -lE '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}' \
   /dev/null ${skill_files[@]+"${skill_files[@]}"})
 case $? in
