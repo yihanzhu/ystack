@@ -412,6 +412,27 @@ expect "an unclosed comment fails and names its line" 1 "comment opened at line 
 { echo "### D1: t"; echo "- **Now**: n"; echo "- **Gap**: g"; echo "- **Fix**: \`only code\`"; echo "- **Layer**: l"; echo "- **Cost**: small"; echo "- **Recommendation**: do"; } > "$f"
 expect "a part that is only a code span counts as content" 0 "" "$f"
 
+# A stray backtick inside a real comment must not hide the closer.
+{ finding D1 "Recommendation=do. <!-- Remove the stray \` --> See \`parser\`."; echo "### D2: t"; echo "- **Now**: Look for \`-->\`."; } > "$f"
+expect "a stray backtick in a comment hides no later finding" 1 "D2: missing part Gap" "$f"
+# A double-backtick span keeps its opener inside the span.
+{ finding D1 "Recommendation=do. Recognize \`\`<!--\`\`."; echo "### D2: t"; echo "- **Now**: Look for \`-->\`."; } > "$f"
+expect "a double-backtick span with an opener hides no later finding" 1 "D2: missing part Gap" "$f"
+{ finding D1 "Recommendation=do. \`\`a \` <!-- b\`\`."; echo "### D2: t"; echo "- **Now**: n"; } > "$f"
+expect "a double-backtick span does not end at a single backtick" 1 "D2: missing part Gap" "$f"
+{ finding D1 "Fix=<!-- a \` b -->"; } > "$f"
+expect "a comment with a stray backtick is still a comment" 1 "D1: empty part Fix" "$f"
+# Prose outside a part may open a comment too.
+{ finding D1; echo "Review notes <!-- pending"; echo; echo "### D2: t"; echo "- **Now**: n"; } > "$f"
+expect "an unclosed comment in standalone prose fails and names its line" 1 "comment opened at line 9 never closes" "$f"
+
+{ echo "Intro <!-- pending"; finding D1; } > "$f"
+expect "an unclosed comment before the first finding fails" 1 "comment opened at line 1 never closes" "$f"
+{ finding D1 | sed '$d'; echo "> quote <!-- open"; } > "$f"
+expect "an unclosed comment on a block quote line fails" 1 "comment opened at line 8 never closes" "$f"
+{ finding D1 | sed '$d'; echo "- **Note**: x <!-- open"; } > "$f"
+expect "an unclosed comment on an unknown part line fails" 1 "comment opened at line 8 never closes" "$f"
+
 # A file with problems names them. It is no parser failure.
 finding D1 "Fix=-" > "$f"
 out=$("$tool" "$f" 2>&1)

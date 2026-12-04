@@ -95,36 +95,49 @@ problem() { echo "check-findings: $1" >&2; problems=$((problems + 1)); }
 LC_ALL=C awk '
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function fail(msg) { print "check-findings: " msg > "/dev/stderr"; nprob++ }
-# Removes each closed HTML comment. A part that holds only comments is empty.
-# A comment that stays open runs to a later line: the line scan skips lines
-# until the closing marker, so a blank line inside it ends nothing.
-function nocomment(s,   a, e) {
-  while ((a = index(s, "<!--")) > 0) {
-    e = index(substr(s, a + 4), "-->")
-    if (e == 0) break
-    s = substr(s, 1, a - 1) " " substr(s, a + 4 + e + 2)
+# Position of the first backtick run of exactly n backticks in s, or 0.
+function findrun(s, n,   pos, k, st, len) {
+  pos = 1
+  while ((k = index(substr(s, pos), "`")) > 0) {
+    st = pos + k - 1
+    len = 1
+    while (substr(s, st + len, 1) == "`") len++
+    if (len == n) return st
+    pos = st + len
   }
-  return s
+  return 0
 }
-# Replaces each one-line code span with a word. A marker inside a code span is
-# no marker, and a part that holds only a code span still has content.
-function nocode(s,   a, e) {
-  while ((a = index(s, "`")) > 0) {
-    e = index(substr(s, a + 1), "`")
-    if (e == 0) break
-    s = substr(s, 1, a - 1) "code" substr(s, a + e + 1)
+# Cleans one line, left to right. A closed HTML comment becomes a space. A
+# one-line code span becomes the word "code": a marker inside it is no marker,
+# and a part that holds only a code span still has content. A backtick run
+# pairs only with a run of the same length. A marker that is left open sets
+# incomment; the rest of the line is dropped, and later lines are skipped
+# until the closing marker.
+function opencut(s,   out, a, b, n, e, rest) {
+  out = ""
+  while (1) {
+    a = index(s, "`")
+    b = index(s, "<!--")
+    if (a == 0 && b == 0) break
+    if (b > 0 && (a == 0 || b < a)) {
+      e = index(substr(s, b + 4), "-->")
+      if (e == 0) { incomment = 1; openline = NR; return out substr(s, 1, b - 1) }
+      out = out substr(s, 1, b - 1) " "
+      s = substr(s, b + 4 + e + 2)
+      continue
+    }
+    n = 1
+    while (substr(s, a + n, 1) == "`") n++
+    rest = substr(s, a + n)
+    e = findrun(rest, n)
+    if (e == 0) { out = out substr(s, 1, a + n - 1); s = rest; continue }
+    out = out substr(s, 1, a - 1) "code"
+    s = substr(rest, e + n)
   }
-  return s
-}
-function opencut(s,   a) {
-  s = nocomment(nocode(s))
-  a = index(s, "<!--")
-  if (a > 0) { incomment = 1; openline = NR; s = substr(s, 1, a - 1) }
-  return s
+  return out s
 }
 function flush(   i, n, v) {
   if (!active) return
-  for (n in val) val[n] = nocomment(val[n])
   for (i = 1; i <= 6; i++) {
     n = req[i]
     if (!(n in seen)) fail(label ": missing part " n)
@@ -202,7 +215,7 @@ BEGIN {
     }
     next
   }
-  if (!active) next
+  if (!active) { opencut(line); next }
   if (trim(line) == "") { curpart = ""; next }
   if (line ~ /^- \*\*[^*]+\*\*:/) {
     s = line
@@ -210,16 +223,17 @@ BEGIN {
     p = index(s, "**")
     name = substr(s, 1, p - 1)
     curpart = ""
+    if (!(name in known)) opencut(substr(s, p + 3))
     if (name in known) {
       if (name in seen) fail(label ": part " name " given twice")
       else { seen[name] = 1; val[name] = opencut(substr(s, p + 3)); curpart = name }
     }
     next
   }
-  if (curpart == "") next
+  if (curpart == "") { opencut(line); next }
   # A thematic break, a block quote or another list item ends the part. It is
   # not a continuation.
-  if (line ~ /^ ? ? ?>/ || line ~ /^ ? ? ?([-*_][ \t]*)([-*_][ \t]*)([-*_][ \t]*)+$/ || line ~ /^([-*+]|[0-9]+[.)])([ \t]|$)/) { curpart = ""; next }
+  if (line ~ /^ ? ? ?>/ || line ~ /^ ? ? ?([-*_][ \t]*)([-*_][ \t]*)([-*_][ \t]*)+$/ || line ~ /^([-*+]|[0-9]+[.)])([ \t]|$)/) { curpart = ""; opencut(line); next }
   val[curpart] = val[curpart] " " opencut(line)
 }
 END {
