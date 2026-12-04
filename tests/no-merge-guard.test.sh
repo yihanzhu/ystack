@@ -162,6 +162,7 @@ expect 'ruleset write with a quoted method' 2 "$(command_input 'gh api -X "DELET
 expect 'ruleset read with GET and a quoted field' 0 "$(command_input 'gh api -X GET repos/o/r/rulesets -f '\''q=a b'\''')"
 expect 'settings write with -X GET in the second quoted field' 2 "$(command_input 'gh api repos/o/r -f "a=b" -f "description=see -X GET"')"
 expect 'settings write with -X GET after a quoted word' 2 "$(command_input 'gh api repos/o/r -f '\''a=b'\'' -f '\''description=see -X GET'\''')"
+expect 'settings read with a quoted -X flag and a quoted field' 0 "$(command_input 'gh api '\''-X'\'' GET repos/o/r -f '\''q=a b'\''')"
 expect 'REST Pages create' 2 "$(command_input 'gh api -X POST repos/o/r/pages -f build_type=workflow')"
 expect 'REST autolink create' 2 "$(command_input 'gh api repos/o/r/autolinks -f key_prefix=T- -f url_template=https://t.example/<num>')"
 expect 'REST vulnerability alerts off' 2 "$(command_input 'gh api -X DELETE repos/o/r/vulnerability-alerts')"

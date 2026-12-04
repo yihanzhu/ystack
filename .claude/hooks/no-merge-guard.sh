@@ -84,7 +84,8 @@ is_write() {
   ! $has_method && [[ $1 =~ $gh_api ]] && [[ $1 =~ $field_re ]]
 }
 
-# Sets bare to $1 with each quoted string that holds a space replaced by _.
+# Sets bare to $1 with each quoted string that holds a space replaced by _, and
+# each other quoted string by its text, as bash passes it.
 bare_words() {
   local rest=$1 q
   bare=''
@@ -92,7 +93,7 @@ bare_words() {
     bare+=${BASH_REMATCH[1]}
     q=${BASH_REMATCH[2]}
     rest=${rest:${#BASH_REMATCH[0]}}
-    [[ $q == *[[:space:]]* ]] && q=_
+    if [[ $q == *[[:space:]]* ]]; then q=_; else q=${q:1:${#q}-2}; fi
     bare+=$q
   done
   bare+=$rest
