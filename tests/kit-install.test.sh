@@ -267,6 +267,77 @@ else
 fi
 cp "$scratch/codex-rules" "$kit/rules/codex.md"
 
+# Succeeds when each line of the form "@PATH" in the files given names an existing
+# file. A relative PATH counts from the folder of the file that holds the line, and
+# "~/" counts from HOME. A call that sees no import fails: the check must see at
+# least one import to mean anything.
+imports_resolve() {
+  local f dir line path seen=0 bad=0 msgs=''
+  for f in "$@"; do
+    dir=$(dirname "$f")
+    while IFS= read -r line || [ -n "$line" ]; do
+      case $line in
+        @?*) ;;
+        *) continue ;;
+      esac
+      seen=$((seen + 1))
+      path=${line#@}
+      case $path in
+        \~/*) path=$HOME/${path#\~/} ;;
+        /*) ;;
+        *) path=$dir/$path ;;
+      esac
+      [ -f "$path" ] || { msgs="$msgs"$'missing import: '"$line in $f"$'\n'; bad=1; }
+    done < "$f"
+  done
+  printf '%s' "$msgs" >> "$scratch/out"
+  [ "$seen" -gt 0 ] && [ "$bad" -eq 0 ]
+}
+
+: > "$scratch/out"
+name='every @ import in kit/rules names an existing file'
+if imports_resolve "$root"/kit/rules/*.md && grep -q -x '@codex.md' "$root/kit/rules/claude.md"; then
+  pass "$name"
+else
+  fail "$name"
+fi
+
+mkdir -p "$scratch/bad-rules"
+printf '%s\n' 'text' '@missing.md' > "$scratch/bad-rules/a.md"
+: > "$scratch/out"
+name='an import of a missing file is caught'
+if ! imports_resolve "$scratch/bad-rules/a.md" && holds "$scratch/out" 'missing import: @missing.md'; then
+  pass "$name"
+else
+  fail "$name"
+fi
+printf '%s\n' 'text' 'see @missing.md in a sentence' > "$scratch/bad-rules/a.md"
+name='a line that only mentions @ text is not an import'
+if ! imports_resolve "$scratch/bad-rules/a.md"; then pass "$name"; else fail "$name"; fi
+printf '%s\n' '@b.md' > "$scratch/bad-rules/a.md"
+name='a relative import counts from the folder of its file'
+if ! imports_resolve "$scratch/bad-rules/a.md" && : > "$scratch/bad-rules/b.md" &&
+  imports_resolve "$scratch/bad-rules/a.md"; then
+  pass "$name"
+else
+  fail "$name"
+fi
+printf '%s\n%s' '@b.md' '@gone.md' > "$scratch/bad-rules/a.md"
+name='an import on a last line with no newline is checked'
+if ! imports_resolve "$scratch/bad-rules/a.md"; then pass "$name"; else fail "$name"; fi
+
+# The installer writes the block it checks here. Each import must exist on disk.
+rm -rf "$HOME/.claude" "$HOME/.codex"
+run 0
+: > "$scratch/out"
+name='every import in the installed Claude block names an existing file'
+if imports_resolve "$claude" && [ "$(grep -c '^@' "$claude")" -eq 2 ]; then pass "$name"; else fail "$name"; fi
+mv "$kit/rules/claude.md" "$scratch/claude-rules"
+: > "$scratch/out"
+name='the installed Claude block is caught when a rule file is gone'
+if ! imports_resolve "$claude" && holds "$scratch/out" 'missing import: @'; then pass "$name"; else fail "$name"; fi
+mv "$scratch/claude-rules" "$kit/rules/claude.md"
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures case(s) failed"
   exit 1
