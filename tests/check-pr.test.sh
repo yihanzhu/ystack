@@ -170,6 +170,11 @@ expect 'a heading of the same level ends the section' 1 'The runtime reported' c
   < <(reviewed "$head_id" | swap "$reviewer" "## Notes\\n\\n$reviewer")
 expect 'a heading in fenced code is not a heading' 1 'a section headed' code \
   < <(reviewed "$head_id" | swap "$heading" "\`\`\`\\n$heading\\n\`\`\`")
+expect 'a one-line code span opens no fence' 0 '' code \
+  < <(reviewed "$head_id" | swap "$heading" "\`\`\`example\`\`\`\\n\\n$heading")
+expect 'a comment after a one-line code span still hides' 1 'The runtime reported' code \
+  < <(reviewed "$head_id" | swap "$reviewer" "\`\`\`example\`\`\`\\n\\n<!--\\n$reviewer" |
+    swap "$findings" "$findings\\n-->")
 expect 'a review after a closed fence counts' 0 '' code \
   < <(reviewed "$head_id" | swap "$heading" "\`\`\`\\ncode\\n\`\`\`\\n\\n$heading")
 expect 'a comment in fenced code does not end the section' 0 '' code \
@@ -178,6 +183,10 @@ expect 'a fence of the other character does not close it' 1 'a section headed' c
   < <(reviewed "$head_id" | swap "$heading" "\`\`\`\\n~~~\\n$heading\\n\`\`\`")
 expect 'a shorter fence does not close a longer one' 1 'a section headed' code \
   < <(reviewed "$head_id" | swap "$heading" "\`\`\`\`\\n\`\`\`\\n$heading\\n\`\`\`\`")
+expect 'a fence line with text after it does not close the fence' 0 '' code \
+  < <(reviewed "$head_id" | swap "$heading" "\`\`\`\\n\`\`\` x\\n<!--\\n\`\`\`\\n\\n$heading")
+expect 'a fence line with text after it does not end the section' 0 '' code \
+  < <(reviewed "$head_id" | swap "$reviewer" "\`\`\`\\n\`\`\` x\\n## Other\\n\`\`\`\\n$reviewer")
 
 # What counts as code.
 expect 'a kit Markdown change is text' 0 '' kit-md <<< $'Title\n\nRoadmap step 11.'

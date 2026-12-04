@@ -26,15 +26,16 @@ if ! text=$(cat -- "$file"); then
 fi
 title=$(sed -n 1p <<< "$text")
 # GitHub does not show HTML comments, so their text does not count. In fenced
-# code a comment marker is plain text.
+# code a comment marker is plain text. Both awk programs read fences the same
+# way: a fence closes only on a run of the same character, at least as long,
+# and a backtick run with another backtick after it is inline code.
 body=$(sed 1,2d <<< "$text" | awk '
   !hidden && /^ ? ? ?(```|~~~)/ {
     line = $0; sub(/^ */, "", line); c = substr(line, 1, 1); n = 0
     while (substr(line, n + 1, 1) == c) n++
-    if (fc == "") { fc = c; fn = n }
-    else if (c == fc && n >= fn && substr(line, n + 1) ~ /^[[:space:]]*$/) fc = ""
-    print
-    next
+    rest = substr(line, n + 1)
+    if (fc == "" && !(c == "`" && index(rest, "`"))) { fc = c; fn = n; print; next }
+    if (fc != "" && c == fc && n >= fn && rest ~ /^[[:space:]]*$/) { fc = ""; print; next }
   }
   fc != "" { print; next }
   {
@@ -91,16 +92,14 @@ is_ancestor() {
 
 if $code; then
   # The section runs from a "## Review" or "## Independent review" heading to
-  # the next heading of level 1 or 2, outside fenced code. A fence closes only
-  # on a run of the same character, at least as long.
+  # the next heading of level 1 or 2, outside fenced code.
   section=$(awk '
     /^ ? ? ?(```|~~~)/ {
       line = $0; sub(/^ */, "", line); c = substr(line, 1, 1); n = 0
       while (substr(line, n + 1, 1) == c) n++
-      if (fc == "") { fc = c; fn = n }
-      else if (c == fc && n >= fn && substr(line, n + 1) ~ /^[[:space:]]*$/) fc = ""
-      if (in_s) print
-      next
+      rest = substr(line, n + 1)
+      if (fc == "" && !(c == "`" && index(rest, "`"))) { fc = c; fn = n; if (in_s) print; next }
+      if (fc != "" && c == fc && n >= fn && rest ~ /^[[:space:]]*$/) { fc = ""; if (in_s) print; next }
     }
     fc == "" && /^ ? ? ?#+[[:space:]]/ {
       h = tolower($0); sub(/^ */, "", h); sub(/[[:space:]]+$/, "", h)
