@@ -2,12 +2,17 @@
 # Holds the website rules from website/README.md: a static page with no build
 # step and no dependencies, and a 1200x630 raster social card.
 #
-# The page is parsed by one awk tokenizer. It drops comments and the bodies of
-# script and style tags. It reads quoted and unquoted attribute values, so
-# attribute order, quote style and a ">" inside a value do not matter.
+# One awk tokenizer parses the page the way a browser does, in the cases that
+# matter here. It drops comments, the bodies of script and style tags, and the
+# content of a template, which is inert. A template with shadowrootmode is
+# live. It reads quoted and unquoted attribute values, keeps the first copy of
+# a repeated attribute, and decodes numeric character references. Attribute
+# order, quote style, a ">" in a value and form feeds do not matter.
 #
 # The test uses pipes and command substitution only. Bash 3.2 makes temp files
 # for here-documents and here-strings, and that fails in a read-only sandbox.
+# Command substitution drops trailing newlines, so lists of values go through
+# pipes and never through a variable.
 #
 # WEBSITE_DIR points the checks at another folder. The self-test below uses it.
 set -u
@@ -24,29 +29,52 @@ fail() {
   failures=$((failures + 1))
 }
 
-# Print one line for each tag: the lowercase tag name, then key=value fields
-# split by tabs. A key with no value gives key=.
+# Print one line for each live tag: the lowercase tag name, then key=value
+# fields split by tabs. A key with no value gives key=.
 tagdump() {
   awk '
-    { gsub(/[\r\t]/, " "); s = s $0 " " }
+    # Decode numeric references. A named reference cannot spell a letter, so
+    # it stays as it is. White space becomes a space, and anything outside
+    # printable ASCII becomes a "?".
+    function dec(v,   out, p, m, d, num, x, ch) {
+      out = ""
+      while ((p = index(v, "&")) > 0) {
+        out = out substr(v, 1, p - 1); v = substr(v, p)
+        if (match(v, /^&#[0-9]+;?/)) {
+          m = RLENGTH; d = substr(v, 3, m - 2); sub(/;$/, "", d); num = d + 0
+        } else if (match(v, /^&#[xX][0-9A-Fa-f]+;?/)) {
+          m = RLENGTH; d = substr(v, 4, m - 3); sub(/;$/, "", d); num = 0
+          for (x = 1; x <= length(d); x++) num = num * 16 + index("0123456789abcdef", tolower(substr(d, x, 1))) - 1
+        } else { out = out "&"; v = substr(v, 2); continue }
+        ch = (num >= 33 && num <= 126) ? sprintf("%c", num) : ((num == 9 || num == 10 || num == 12 || num == 13 || num == 32) ? " " : "?")
+        out = out ch; v = substr(v, m + 1)
+      }
+      return out v
+    }
+    { gsub(/[\r\t\f]/, " "); s = s $0 " " }
     END {
-      lower = tolower(s); n = length(s); i = 1
+      lower = tolower(s); n = length(s); i = 1; st = ""
       while (i <= n) {
         j = index(substr(s, i), "<")
         if (j == 0) break
         i += j - 1
         if (substr(s, i, 4) == "<!--") {
-          k = index(substr(s, i + 4), "-->")
+          r = substr(s, i + 4)
+          if (substr(r, 1, 1) == ">") { i += 5; continue }
+          if (substr(r, 1, 2) == "->") { i += 6; continue }
+          k = index(r, "-->"); e = index(r, "--!>"); len = 3
+          if (k == 0 || (e > 0 && e < k)) { k = e; len = 4 }
           if (k == 0) break
-          i += k + 6
+          i += 4 + k - 1 + len
           continue
         }
-        if (substr(s, i + 1, 1) !~ /[A-Za-z]/) { i++; continue }
-        i++
+        isend = (substr(s, i + 1, 1) == "/")
+        if (substr(s, i + (isend ? 2 : 1), 1) !~ /[A-Za-z]/) { i++; continue }
+        i += (isend ? 2 : 1)
         name = ""
         while (i <= n && substr(s, i, 1) !~ /[ \/>]/) { name = name substr(s, i, 1); i++ }
         name = tolower(name)
-        out = name
+        out = name; seen = ""
         while (i <= n) {
           c = substr(s, i, 1)
           if (c == ">") { i++; break }
@@ -54,6 +82,7 @@ tagdump() {
           key = ""
           while (i <= n && substr(s, i, 1) !~ /[ \/>=]/) { key = key substr(s, i, 1); i++ }
           if (key == "") { i++; continue }
+          key = tolower(key)
           while (i <= n && substr(s, i, 1) == " ") i++
           val = ""
           if (substr(s, i, 1) == "=") {
@@ -68,13 +97,26 @@ tagdump() {
               while (i <= n && substr(s, i, 1) !~ /[ >]/) { val = val substr(s, i, 1); i++ }
             }
           }
-          out = out "\t" tolower(key) "=" val
+          if (index(seen, "\001" key "\001") == 0) {
+            seen = seen "\001" key "\001"
+            out = out "\t" key "=" dec(val)
+          }
         }
-        print out
+        if (isend) {
+          if (name == "template" && st != "") st = substr(st, 1, length(st) - 1)
+          continue
+        }
+        if (name == "template") st = st ((index(out, "\tshadowrootmode=") > 0) ? "s" : "i")
+        if (st !~ /i/) print out
         if (name == "script" || name == "style") {
-          k = index(substr(lower, i), "</" name)
-          if (k == 0) break
-          i += k - 1
+          p = i; done = 0
+          while (!done) {
+            k = index(substr(lower, p), "</" name)
+            if (k == 0) break
+            q = p + k - 1 + 2 + length(name)
+            if (q > n || substr(s, q, 1) ~ /[ \/>]/) { i = p + k - 1; done = 1 } else p = q
+          }
+          if (!done) break
         }
       }
     }
@@ -83,39 +125,44 @@ tagdump() {
 
 dump="$(tagdump)"
 
-# Print the content of every meta tag whose property or name is $1.
+# Print the content of every live meta tag whose property or name is $1.
 meta() {
   printf '%s\n' "$dump" | awk -F'\t' -v want="$1" '
     $1 == "meta" {
-      hit = 0; content = ""; seen = 0
+      hit = 0; content = ""
       for (i = 2; i <= NF; i++) {
         eq = index($i, "=")
         k = substr($i, 1, eq - 1); v = substr($i, eq + 1)
         if ((k == "property" || k == "name") && tolower(v) == want) hit = 1
-        if (k == "content" && !seen) { content = v; seen = 1 }
+        if (k == "content") content = v
       }
       if (hit) print content
     }'
 }
 
-# True when every line of $2 equals $1. An empty $2 counts as one empty line,
-# so a missing tag fails.
-all_equal() {
-  printf '%s\n' "$2" | awk -v want="$1" '
-    $0 != want { bad = 1 }
-    END { exit bad ? 1 : 0 }'
+# True when meta $1 exists and every value equals $2 as text. The "x" keeps
+# awk from comparing numbers, so 12e2 does not equal 1200.
+meta_is() {
+  meta "$1" | awk -v want="$2" '
+    { n++ }
+    ("x" $0) != ("x" want) { bad = 1 }
+    END { exit ((bad || !n) ? 1 : 0) }'
 }
 
-# True when every line of $1 ends in /og.png. An empty $1 fails.
-all_og_png() {
-  printf '%s\n' "$1" | awk '
+# True when meta $1 exists and every value ends in /og.png.
+meta_ends_og_png() {
+  meta "$1" | awk '
+    { n++ }
     $0 !~ /\/og\.png$/ { bad = 1 }
-    END { exit bad ? 1 : 0 }'
+    END { exit ((bad || !n) ? 1 : 0) }'
 }
 
-# Print each listed file that is not on the allowed list. Compare whole names.
+# Print the values of meta $1 in brackets, for a failure message.
+meta_show() { meta "$1" | awk '{ printf "[%s] ", $0 }'; }
+
+# Read file names on stdin. Print each one that is not on the allowed list.
 extra_files() {
-  printf '%s\n' "$1" | while IFS= read -r f; do
+  while IFS= read -r f; do
     [ -n "$f" ] || continue
     case "$f" in
       README.md | index.html | styles.css | favicon.svg | og.png) ;;
@@ -125,21 +172,23 @@ extra_files() {
 }
 
 # Files on disk (symlinks too) and tracked files must match the allowed list.
-inventory="$(cd "$site" && find . -mindepth 1 ! -type d)" || fail 'cannot list the website files'
-inventory="$(printf '%s\n' "$inventory" | sed 's|^\./||')"
+# find compares whole paths, so a name with a newline cannot pass as two names.
+# git quotes such a name, so the tracked list cannot hide it either.
+disk_extra="$(cd "$site" && find . -mindepth 1 ! -type d \
+  ! -path ./README.md ! -path ./index.html ! -path ./styles.css \
+  ! -path ./favicon.svg ! -path ./og.png)" || fail 'cannot list the website files'
+tracked_extra=''
 if [ -z "${WEBSITE_DIR:-}" ]; then
   if tracked="$(git -C "$root" -c core.quotepath=off ls-files website/)"; then
-    inventory="$inventory
-$(printf '%s\n' "$tracked" | sed 's|^website/||')"
+    tracked_extra="$(printf '%s\n' "$tracked" | sed 's|^website/||' | extra_files)"
   else
     fail 'git ls-files failed'
   fi
 fi
-extra="$(extra_files "$inventory" | tr '\n' ' ')"
-if [ -z "$extra" ]; then
+if [ -z "$disk_extra" ] && [ -z "$tracked_extra" ]; then
   pass 'website holds only the allowed files'
 else
-  fail "website holds files outside the allowed list: $extra"
+  fail "website holds files outside the allowed list: $(printf '%s %s' "$disk_extra" "$tracked_extra" | tr '\n' ' ')"
 fi
 
 # No script from a URL. Inline scripts are fine.
@@ -154,18 +203,18 @@ fi
 # Stylesheets: the local file or Google Fonts only.
 bad="$(printf '%s\n' "$dump" | awk -F'\t' '
   $1 == "link" {
-    rel = ""; href = ""; seenrel = 0; seenhref = 0
+    rel = ""; href = ""
     for (i = 2; i <= NF; i++) {
       eq = index($i, "=")
       k = substr($i, 1, eq - 1); v = substr($i, eq + 1)
-      if (k == "rel" && !seenrel) { rel = tolower(v); seenrel = 1 }
-      if (k == "href" && !seenhref) { href = v; seenhref = 1 }
+      if (k == "rel") rel = tolower(v)
+      if (k == "href") href = v
     }
     m = split(rel, t, " "); sheet = 0
     for (j = 1; j <= m; j++) if (t[j] == "stylesheet") sheet = 1
     if (!sheet) next
     h = href; sub(/^\.\//, "", h)
-    if (h == "styles.css" || h ~ /^https:\/\/fonts\.googleapis\.com\//) next
+    if (h == "styles.css" || h == "/styles.css" || h ~ /^https:\/\/fonts\.googleapis\.com\//) next
     printf "[%s] ", href
   }')"
 if [ -z "$bad" ]; then
@@ -174,15 +223,27 @@ else
   fail "stylesheet from another source: $bad"
 fi
 
-# The social card is a PNG: signature, IHDR chunk, then width and height.
+# A base href moves every relative URL, so "styles.css" would not be local.
+bad="$(printf '%s\n' "$dump" | awk -F'\t' '
+  $1 == "base" { for (i = 2; i <= NF; i++) if ($i ~ /^href=/) print $i }')"
+if [ -z "$bad" ]; then
+  pass 'no base tag has href'
+else
+  fail "base tag sets href: $bad"
+fi
+
+# The social card is a PNG: signature, IHDR chunk (length 13, type IHDR), then
+# width and height.
 w=0
 h=0
 sig=''
+ihdrlen=''
 ihdr=''
 # shellcheck disable=SC2046
 set -- $(od -An -tu1 -N24 "$png" 2>/dev/null)
 if [ "$#" -eq 24 ]; then
   sig="$1 $2 $3 $4 $5 $6 $7 $8"
+  ihdrlen="$9 ${10} ${11} ${12}"
   ihdr="${13} ${14} ${15} ${16}"
   w=$((${17} * 16777216 + ${18} * 65536 + ${19} * 256 + ${20}))
   h=$((${21} * 16777216 + ${22} * 65536 + ${23} * 256 + ${24}))
@@ -192,10 +253,10 @@ if [ "$sig" = '137 80 78 71 13 10 26 10' ]; then
 else
   fail "og.png signature is '$sig'"
 fi
-if [ "$ihdr" = '73 72 68 82' ]; then
-  pass 'og.png starts with an IHDR chunk'
+if [ "$ihdrlen" = '0 0 0 13' ] && [ "$ihdr" = '73 72 68 82' ]; then
+  pass 'og.png starts with an IHDR chunk of length 13'
 else
-  fail "og.png first chunk type is '$ihdr', want IHDR"
+  fail "og.png first chunk is length '$ihdrlen' type '$ihdr', want 0 0 0 13 and IHDR"
 fi
 if [ "$w" -eq 1200 ] && [ "$h" -eq 630 ]; then
   pass 'og.png is 1200x630'
@@ -204,21 +265,18 @@ else
 fi
 
 # The meta tags say the same size.
-mw="$(meta og:image:width)"
-mh="$(meta og:image:height)"
-if all_equal "$w" "$mw" && all_equal "$h" "$mh"; then
+if meta_is og:image:width "$w" && meta_is og:image:height "$h"; then
   pass 'og:image size matches og.png'
 else
-  fail "og:image size is $(printf '%s' "$mw" | tr '\n' ',')x$(printf '%s' "$mh" | tr '\n' ','), og.png is ${w}x${h}"
+  fail "og:image size is $(meta_show og:image:width)x$(meta_show og:image:height), og.png is ${w}x${h}"
 fi
 
 # Every image meta tag must point at og.png, and one must exist.
 for name in og:image twitter:image; do
-  urls="$(meta "$name")"
-  if all_og_png "$urls"; then
+  if meta_ends_og_png "$name"; then
     pass "$name ends in /og.png"
   else
-    fail "$name is '$(printf '%s' "$urls" | tr '\n' ' ')', want URLs ending in /og.png"
+    fail "$name is '$(meta_show "$name")', want URLs ending in /og.png"
   fi
 done
 
@@ -243,6 +301,19 @@ if [ -z "${WEBSITE_NO_SELFTEST:-}" ] && [ -z "${WEBSITE_DIR:-}" ]; then
   }
   # Edit the page with sed expression $1.
   sed_html() { sed "$1" "$v/index.html" >"$tmp/out" && mv "$tmp/out" "$v/index.html"; }
+  # Insert line $1 before </head> in the copy.
+  add_end() {
+    printf '%s\n' "$1" >"$tmp/ins"
+    awk '/<\/head>/ && !d { while ((getline l < ins) > 0) print l; d = 1 } { print }' \
+      ins="$tmp/ins" "$v/index.html" >"$tmp/out" && mv "$tmp/out" "$v/index.html"
+  }
+  # Remove every meta tag named $1. This does not depend on attribute order.
+  drop_meta() { sed_html "s|<meta[^>]*\"$1\"[^>]*>||g"; }
+  # Give meta $1 the content $2.
+  set_meta() {
+    drop_meta "$1"
+    add_head "<meta property=\"$1\" content=\"$2\">"
+  }
   # Replace the first 24 bytes of og.png with the bytes of printf format $1.
   head_png() {
     {
@@ -362,40 +433,115 @@ if [ -z "${WEBSITE_NO_SELFTEST:-}" ] && [ -z "${WEBSITE_DIR:-}" ]; then
   fresh; printf 'short' >"$v/og.png"
   must_fail 'short og.png'
 
-  fresh; sed_html 's|property="og:image:width" content="1200"|property="og:image:width" content="1201"|'
+  fresh; set_meta og:image:width 1201
   must_fail 'og:image:width mismatch'
-  fresh; sed_html 's|property="og:image:height" content="630"|property="og:image:height" content="631"|'
+  fresh; set_meta og:image:height 631
   must_fail 'og:image:height mismatch'
   fresh; head_png '\211PNG\r\n\032\n\000\000\000\015IHDR\000\000\004\261\000\000\002\166'
-  sed_html 's|property="og:image:width" content="1200"|property="og:image:width" content="1201"|'
+  set_meta og:image:width 1201
   must_fail 'PNG and meta width both 1201'
   fresh; head_png '\211PNG\r\n\032\n\000\000\000\015IHDR\000\000\004\260\000\000\002\167'
-  sed_html 's|property="og:image:height" content="630"|property="og:image:height" content="631"|'
+  set_meta og:image:height 631
   must_fail 'PNG and meta height both 631'
-  fresh; sed_html 's|<meta property="og:image:width"[^>]*>||'
+  fresh; drop_meta og:image:width
   must_fail 'missing og:image:width'
-  fresh; add_head '<meta content="1200" name="og:image:width">'
+  fresh; set_meta og:image:width 12e2
+  must_fail 'width in scientific notation'
+  fresh; set_meta og:image:height 630.0
+  must_fail 'height with a decimal point'
+  fresh; drop_meta og:image:width; add_head '<meta content="1200" name="og:image:width">'
   must_pass 'size meta with content before name'
 
-  fresh; sed_html 's|property="og:image" |data-property="og:image" |'
+  fresh; drop_meta og:image; add_head '<meta data-property="og:image" content="https://ystack.yihanzhu.com/og.png">'
   must_fail 'og:image renamed to data-property'
-  fresh; sed_html 's|\(<meta property="og:image" [^>]*>\)|<!-- \1 -->|'
+  fresh; drop_meta og:image; add_head '<!-- <meta property="og:image" content="/og.png"> -->'
   must_fail 'og:image inside a comment'
-  fresh; sed_html 's|property="og:image" |PROPERTY="OG:IMAGE" |'
+  fresh; drop_meta og:image; add_head '<meta PROPERTY="OG:IMAGE" content="https://ystack.yihanzhu.com/og.png">'
   must_pass 'og:image with uppercase property'
-  fresh; sed_html 's|property="og:image" |PROPERTY="OG:IMAGE" |; s|content="https://ystack.yihanzhu.com/og.png"|content="/wrong.jpg"|'
+  fresh; drop_meta og:image; add_head '<meta PROPERTY="OG:IMAGE" content="/wrong.jpg">'
   must_fail 'wrong og:image with uppercase property'
-  fresh; add_head '<meta property="og:image" content="/wrong.jpg" content="/og.png">'
-  sed_html 's|<meta property="og:image" content="https[^>]*>||'
+  fresh; drop_meta og:image; add_head '<meta property="og:image" content="/wrong.jpg" content="/og.png">'
   must_fail 'og:image with two content attributes'
-  fresh; sed_html 's|<meta property="og:image" content|<meta property="og:image" content="/wrong.jpg" /><meta property="og:image" content|'
+  fresh; drop_meta og:image; add_head '<meta property="description" property="og:image" content="/og.png">'
+  must_fail 'og:image only as a second property attribute'
+  fresh; add_head '<meta property="og:image" content="/wrong.jpg" />'
   must_fail 'wrong og:image before the right one'
-  fresh; sed_html 's|\(<meta name="twitter:image" content="[^"]*\)og.png|\1og.jpg|'
+  fresh; add_end '<meta property="og:image" content="/wrong.jpg" />'
+  must_fail 'wrong og:image after the right one'
+  fresh; add_end '<meta property="og:image" content="">'
+  must_fail 'empty og:image after the right one'
+  fresh; add_end '<meta property="og:image">'
+  must_fail 'og:image without content'
+  fresh; add_end '<meta name="twitter:image" content="">'
+  must_fail 'empty twitter:image after the right one'
+  fresh; sed_html 's|\(<meta[^>]*"og:image"[^>]*>\)|<template>\1</template>|'
+  must_fail 'og:image inside a template'
+  fresh; sed_html 's|\(<meta[^>]*"twitter:image"[^>]*>\)|<template>\1</template>|'
+  must_fail 'twitter:image inside a template'
+  fresh; sed_html 's|\(<meta[^>]*"og:image"[^>]*>\)|<template shadowrootmode="open">\1</template>|'
+  must_pass 'og:image inside a shadow-root template'
+  fresh; sed_html 's|\(<meta[^>]*"twitter:image"[^>]*>\)|<template><template></template>\1</template>|'
+  must_fail 'twitter:image inside a nested template'
+  fresh; drop_meta og:image; add_head '<meta property="og:image" content="https://ystack.yihanzhu.com/blog.png">'
+  must_fail 'og:image ends in blog.png'
+  fresh; drop_meta twitter:image; add_head '<meta name="twitter:image" content="/og.jpg">'
   must_fail 'twitter:image ends in og.jpg'
-  fresh; sed_html 's|<meta name="twitter:image"[^>]*>||'
+  fresh; drop_meta twitter:image
   must_fail 'missing twitter:image'
-  fresh; sed_html 's|<meta name="twitter:image" content=|<meta content="/x.png" name="twitter:image"><meta name="twitter:image" content=|'
+  fresh; add_head '<meta content="/x.png" name="twitter:image">'
   must_fail 'wrong twitter:image before the right one'
+
+  fresh; : >"$v/README.md
+styles.css"
+  must_fail 'file name with a newline'
+  fresh; add_head "$(printf '<script\fsrc="/fixture.js"></script>')"
+  must_fail 'script attributes split by a form feed'
+  fresh; add_head "$(printf '<link rel="stylesheet"\fhref="/other.css">')"
+  must_fail 'stylesheet attributes split by a form feed'
+  fresh; add_end '<!-- old --!><script src="/fixture.js"></script>'
+  must_fail 'script after a --!> comment end'
+  fresh; add_end '<!--><script src="/fixture.js"></script>'
+  must_fail 'script after an empty <!--> comment'
+  fresh; add_end '<!---><script src="/fixture.js"></script>'
+  must_fail 'script after an empty <!---> comment'
+  fresh; add_end '<!-- <script src="/old.js"></script> --!><script>var a = 1;</script>'
+  must_pass 'commented script closed by --!>'
+  fresh; add_head '<link rel="style&#115;heet" href="/other.css">'
+  must_fail 'stylesheet with a decimal reference in rel'
+  fresh; add_head '<link rel="STYLE&#x53;HEET" href="/other.css">'
+  must_fail 'stylesheet with a hex reference in rel'
+  fresh; add_head '<link rel="icon&#32;stylesheet" href="/other.css">'
+  must_fail 'stylesheet after a space reference in rel'
+  fresh; add_head '<base href="https://example.invalid/">'
+  must_fail 'base href'
+  fresh; add_end '<BASE HREF=/x/>'
+  must_fail 'base href in capitals'
+  fresh; add_head '<base target="_blank">'
+  must_pass 'base without href'
+  fresh; add_head '<template><base href="https://example.invalid/"><script src="/x.js"></script></template>'
+  must_pass 'inert template with base and script'
+  fresh; add_head '<template shadowrootmode=open><script src="/x.js"></script></template>'
+  must_fail 'script in a shadow-root template'
+  fresh; add_head '<template><template></template><script src="/x.js"></script></template>'
+  must_pass 'script in a nested template'
+  fresh; add_head '<template></template><script src="/x.js"></script>'
+  must_fail 'script after a closed template'
+  fresh; add_head '<template></TEMPLATE ><script src="/x.js"></script>'
+  must_fail 'script after an end tag with a space'
+  fresh; add_head '<script>const sample = "</scripture><link rel=stylesheet href=/other.css>";</script>'
+  must_pass 'markup after </scripture in an inline script'
+  fresh; add_head '<style>a::after { content: "</styles><script src=x>" }</style>'
+  must_pass 'markup after </styles in a style block'
+  fresh; sed_html 's|href="styles.css"|href="/styles.css"|'
+  must_pass 'local stylesheet as /styles.css'
+  fresh; sed_html 's|href="styles.css"|href="//styles.css"|'
+  must_fail 'stylesheet from //styles.css'
+  fresh; sed_html 's|href="styles.css"|href="/x/styles.css"|'
+  must_fail 'stylesheet from /x/styles.css'
+  fresh; head_png '\211PNG\r\n\032\n\000\000\000\000IHDR\000\000\004\260\000\000\002\166'
+  must_fail 'PNG with IHDR length 0'
+  fresh; head_png '\211PNG\r\n\032\n\001\000\000\015IHDR\000\000\004\260\000\000\002\166'
+  must_fail 'PNG with IHDR length 16777229'
 fi
 
 [ "$failures" -eq 0 ]
