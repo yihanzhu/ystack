@@ -37,8 +37,9 @@ path_input() {
   jq -cn --arg tool "$1" --arg key "$2" --arg path "$3" \
     '{tool_name: $tool, tool_input: {($key): $path}}'
 }
+# A Bash command runs in the repo root unless the case sets another folder.
 command_input() {
-  jq -cn --arg command "$1" '{tool_name: "Bash", tool_input: {command: $command}}'
+  jq -cn --arg command "$1" --arg cwd "${2:-$root}" '{tool_name: "Bash", cwd: $cwd, tool_input: {command: $command}}'
 }
 edit_input() {
   jq -cn --arg path "$1" --arg old "$2" --arg new "$3" \
@@ -76,6 +77,7 @@ echo 'secret-term' > "$tmp/other/real.txt"
 ln -s "$tmp/other/real.txt" "$HOME/lists/link.txt"
 ln -s "$HOME/.claude/skills" "$tmp/skills-alias"
 ln -s "$list" "$tmp/list-link"
+ln -s "$root" "$tmp/repo-link"
 ln -s "$XDG_CONFIG_HOME/ystack" "$tmp/dir-link"
 printf -- '---\ndescription: x\n---\n' > "$HOME/.claude/commands/yshifu.md"
 echo 'y' > "$HOME/.claude/commands/other.md"
@@ -160,6 +162,10 @@ expect 'Bash that echoes the variable' 2 "$(command_input 'echo "$YSTACK_BLOCKED
 expect 'Bash that names the file variable' 2 "$(command_input 'echo $YSTACK_BLOCKED_TERMS_FILE')"
 expect 'Bash glob in the config folder' 2 "$(command_input 'cat ~/.config/ystack/*')"
 expect 'Bash glob in the XDG folder' 2 "$(command_input 'cat $XDG_CONFIG_HOME/ystack/b*')"
+expect 'Bash that names a folder that only starts like the list folder' 0 "$(command_input "ls $XDG_CONFIG_HOME/ystack-tools")"
+expect 'Bash that names a name that only ends like the list folder' 0 "$(command_input "ls $XDG_CONFIG_HOME/my-ystack")"
+expect 'Bash that names the list folder, then a sibling' 2 "$(command_input "ls $XDG_CONFIG_HOME/ystack-tools $XDG_CONFIG_HOME/ystack")"
+expect 'Bash that names the list folder in quotes' 2 "$(command_input "ls '$XDG_CONFIG_HOME/ystack'")"
 expect 'Bash that names the real list folder' 2 "$(command_input "ls $XDG_CONFIG_HOME/ystack")"
 expect 'Bash that sets the variable for cat' 2 "$(command_input 'YSTACK_BLOCKED_TERMS_FILE=/tmp/f cat /tmp/f')"
 expect 'Bash with a line break' 2 "$(command_input $'scripts/check.sh\ncat ~/.config/ystack/x')"
@@ -199,7 +205,20 @@ expect 'Bash check-public with both variables' 0 "$(command_input 'YSTACK_BLOCKE
 
 # The allow rule matters only for a command that names the list, so these set
 # a term variable. A fixture list is fine. Anything else on the line is not.
-expect 'Bash fixture list with cd' 0 "$(command_input 'cd /tmp/x && YSTACK_BLOCKED_TERMS=a scripts/check.sh')"
+expect 'Bash fixture list with cd to the repo' 0 "$(command_input "cd $root && YSTACK_BLOCKED_TERMS=a scripts/check.sh" "$tmp/work")"
+expect 'Bash fixture list with cd to the repo by a dotted path' 0 "$(command_input "cd $root/tests/.. && YSTACK_BLOCKED_TERMS=a scripts/check.sh" "$tmp/work")"
+expect 'Bash fixture list with cd to another folder' 2 "$(command_input 'cd /tmp/x && YSTACK_BLOCKED_TERMS=a scripts/check.sh')"
+expect 'Bash fixture list with a script of another checkout' 2 "$(command_input 'YSTACK_BLOCKED_TERMS=fixture /example/scripts/check.sh')"
+expect 'Bash fixture list with check-public of another checkout' 2 "$(command_input "YSTACK_BLOCKED_TERMS=a $tmp/other/scripts/check-public.sh")"
+expect 'Bash fixture list with a test of another checkout' 2 "$(command_input "YSTACK_BLOCKED_TERMS=a $tmp/other/tests/x.test.sh")"
+expect 'Bash fixture list with a relative script in another folder' 2 "$(command_input 'YSTACK_BLOCKED_TERMS=a scripts/check.sh' "$tmp/work")"
+expect 'Bash fixture list with a relative script from a repo subfolder' 0 "$(command_input 'YSTACK_BLOCKED_TERMS=a ../scripts/check.sh' "$root/tests")"
+expect 'Bash fixture list with a relative script that stays in a subfolder' 2 "$(command_input 'YSTACK_BLOCKED_TERMS=a scripts/check.sh' "$root/tests")"
+expect 'Bash fixture list with a script path that leaves the repo' 2 "$(command_input "YSTACK_BLOCKED_TERMS=a $root/../other/scripts/check.sh")"
+expect 'Bash fixture list with a test in a repo subfolder by dots' 2 "$(command_input "YSTACK_BLOCKED_TERMS=a $root/tests/../tests/sub/../../../x/tests/y.test.sh")"
+expect 'Bash fixture list with a test in a folder below tests' 2 "$(command_input "YSTACK_BLOCKED_TERMS=a $root/tests/sub/tests/x.test.sh")"
+expect 'Bash fixture list with a script in another letter case' 2 "$(command_input "YSTACK_BLOCKED_TERMS=a $root/Scripts/Check.sh")"
+expect 'Bash fixture list with a script of this checkout reached by a link' 0 "$(command_input "YSTACK_BLOCKED_TERMS=a $tmp/repo-link/scripts/check.sh")"
 expect 'Bash fixture list with bash' 0 "$(command_input 'YSTACK_BLOCKED_TERMS=a bash scripts/check.sh')"
 expect 'Bash fixture list with arguments' 0 "$(command_input 'YSTACK_BLOCKED_TERMS=a scripts/check.sh --skip-tree --skip-shellcheck')"
 expect 'Bash fixture list with 2>&1' 0 "$(command_input 'YSTACK_BLOCKED_TERMS=a scripts/check.sh 2>&1')"
@@ -258,7 +277,9 @@ expect 'Write in a kit skill link by $HOME path' 2 "$(path_input Write file_path
 expect 'Write in a kit skill link with dots' 2 "$(path_input Write file_path "$HOME/.claude/skills/real/../foo/SKILL.md")"
 expect 'Write in a kit skill link by a relative path' 2 "$(jq -cn --arg cwd "$HOME/.claude" '{tool_name: "Write", cwd: $cwd, tool_input: {file_path: "skills/foo/SKILL.md", content: "x"}}')"
 expect 'Write in a kit skill link through a link to the folder' 2 "$(path_input Write file_path "$tmp/skills-alias/foo/SKILL.md")"
-expect 'Write in a kit skill link in other letter case' 2 "$(path_input Write file_path "$HOME/.Claude/Skills/FOO/skill.md")"
+# Other letter case names the same link only on a case-blind file system.
+if [ -e "$HOME/.CLAUDE" ]; then want=2; else want=0; fi
+expect 'Write in a kit skill link in other letter case' "$want" "$(path_input Write file_path "$HOME/.Claude/Skills/FOO/skill.md")"
 expect 'Write in a kit skill link whose target ends in a slash' 2 "$(path_input Write file_path "$HOME/.claude/skills/slash/SKILL.md")"
 expect 'Write through a kit-style link outside the skills folders' 0 "$(path_input Write file_path "$tmp/work/foo/SKILL.md")"
 expect 'Write in a link whose name differs from its kit skill' 0 "$(path_input Write file_path "$HOME/.claude/skills/mismatch/SKILL.md")"
@@ -331,7 +352,7 @@ expect 'Write to a CLAUDE.md in a project' 0 "$(path_input Write file_path "$tmp
 
 # A file with no block, a new file, and a broken block.
 printf 'a\nb\n' > "$HOME/.codex/AGENTS.md"
-expect 'Write to a file without a block, no block in it' 0 "$(write_input "$codex" 'changed')"
+expect 'Write to a file without a block, no block in it' 2 "$(write_input "$codex" 'changed')"
 expect 'Write that adds a block to a file without one' 2 "$(write_input "$codex" "$block_text")"
 expect 'Edit on a file without a block' 0 "$(edit_input "$codex" 'a' 'c')"
 expect 'Edit that adds a block to a file without one' 2 "$(edit_input "$codex" 'a' "$begin")"
@@ -349,7 +370,8 @@ rm "$HOME/.codex/AGENTS.md"
 mkdir "$HOME/.codex/AGENTS.md"
 expect 'Write to a path that is a folder' 2 "$(write_input "$codex" 'new')"
 rmdir "$HOME/.codex/AGENTS.md"
-expect 'Write that creates AGENTS.md without a block' 0 "$(write_input "$codex" 'new')"
+expect 'Write that creates AGENTS.md without a block' 2 "$(write_input "$codex" 'new')"
+expect 'Write that creates AGENTS.md without a block, in a new HOME' 2 "$(HOME=/example/home write_input '~/.codex/AGENTS.md' 'example')"
 expect 'Write that creates AGENTS.md with a block' 2 "$(write_input "$codex" "$block_text")"
 printf 'a\n%s\nb\n' "$begin" > "$HOME/.codex/AGENTS.md"
 expect 'Edit on a file with a broken block' 2 "$(edit_input "$codex" 'a' 'c')"
@@ -364,6 +386,113 @@ expect 'Edit inside the block of a linked CLAUDE.md' 2 "$(edit_input "$claude" '
 expect 'Edit outside the block of a linked CLAUDE.md' 0 "$(edit_input "$claude" 'after line' 'x')"
 expect 'Edit inside the block of the real file behind the link' 2 "$(edit_input "$tmp/memory/global.md" 'claude.md' 'x')"
 expect 'Write that changes the block of a linked CLAUDE.md' 2 "$(write_input "$claude" 'text')"
+
+# A relative term list setting counts from the repo root, as check-public.sh does.
+printf 'x\n' > "$root/.outside-files-guard-fixture"
+rel_input() {
+  jq -cn --arg cwd "$root/tests" --arg tool "$1" --arg key "$2" --arg path "$3" \
+    '{tool_name: $tool, cwd: $cwd, tool_input: {($key): $path}}'
+}
+expect_custom 'Read of a relative custom list from a repo subfolder' 2 .outside-files-guard-fixture "$(rel_input Read file_path ../.outside-files-guard-fixture)"
+expect_custom 'Read of a relative custom list by the repo path' 2 .outside-files-guard-fixture "$(path_input Read file_path "$root/.outside-files-guard-fixture")"
+expect_custom 'Read of a file near a relative custom list' 0 .outside-files-guard-fixture "$(rel_input Read file_path ../README.md)"
+expect_custom 'Bash that names a relative custom list' 2 .outside-files-guard-fixture "$(command_input 'cat .outside-files-guard-fixture')"
+rm -f "$root/.outside-files-guard-fixture"
+
+# A relative XDG_CONFIG_HOME counts the same way.
+mkdir -p "$root/.outside-files-guard-dir/ystack"
+expect_xdg() {
+  local name=$1 want=$2 input=$3 got
+  XDG_CONFIG_HOME=.outside-files-guard-dir "$hook" > /dev/null 2>&1 <<< "$input"
+  got=$?
+  if [ "$got" -eq "$want" ]; then
+    echo "ok - $name"
+  else
+    echo "not ok - $name: exit $got, want $want"
+    failures=$((failures + 1))
+  fi
+}
+expect_xdg 'Read of the default list under a relative XDG folder' 2 "$(rel_input Read file_path ../.outside-files-guard-dir/ystack/blocked-terms.txt)"
+rm -rf "$root/.outside-files-guard-dir"
+
+# A relative Glob pattern gets the same decision as the absolute one.
+glob_input() {
+  jq -cn --arg cwd "$1" --arg pattern "$2" '{tool_name: "Glob", cwd: $cwd, tool_input: {pattern: $pattern}}'
+}
+expect 'Glob with a relative pattern in the list folder' 2 "$(glob_input "$XDG_CONFIG_HOME" 'ystack/*.txt')"
+expect 'Glob with an absolute pattern in the list folder' 2 "$(glob_input "$XDG_CONFIG_HOME" "$XDG_CONFIG_HOME/ystack/*.txt")"
+expect 'Glob with a relative pattern that names the folder' 2 "$(glob_input "$XDG_CONFIG_HOME" 'ystack')"
+expect 'Glob with a relative pattern with dots' 2 "$(glob_input "$tmp/work" '../xdg/ystack/*.txt')"
+expect 'Glob with a relative pattern in a folder like the list folder' 0 "$(glob_input "$XDG_CONFIG_HOME" 'ystack-tools/*.txt')"
+expect 'Glob with a relative pattern in another folder' 0 "$(glob_input "$XDG_CONFIG_HOME" 'other/*.txt')"
+expect 'Glob with a relative pattern and a path' 2 "$(jq -cn --arg p "$XDG_CONFIG_HOME" '{tool_name: "Glob", tool_input: {path: $p, pattern: "ystack/*.txt"}}')"
+expect 'Glob with a relative pattern that names a list file, path set, other cwd' 2 "$(jq -cn --arg p "$XDG_CONFIG_HOME" --arg cwd "$tmp/work" '{tool_name: "Glob", cwd: $cwd, tool_input: {path: $p, pattern: "ystack/blocked-te*"}}')"
+expect 'Glob with a pattern that starts with a star' 0 "$(glob_input "$XDG_CONFIG_HOME" '*.txt')"
+printf '%s' "$(glob_input "$tmp/work" '~/../xdg/ystack/*')" | "$hook" > /dev/null 2>&1
+if [ $? -eq 2 ]; then
+  echo 'ok - Glob with a home pattern in the list folder'
+else
+  echo 'not ok - Glob with a home pattern in the list folder'
+  failures=$((failures + 1))
+fi
+
+# A relative setting also counts from the tool folder.
+expect_custom 'Read of a relative custom list from a folder outside the repo' 2 rel-fixture.txt "$(jq -cn --arg cwd "$tmp/work" '{tool_name: "Read", cwd: $cwd, tool_input: {file_path: "rel-fixture.txt"}}')"
+
+# The real folder counts when the setting goes through a link.
+ln -s "$tmp/xdg" "$tmp/xdglink"
+expect_xdglink() {
+  local name=$1 want=$2 input=$3 got
+  XDG_CONFIG_HOME=$tmp/xdglink "$hook" > /dev/null 2>&1 <<< "$input"
+  got=$?
+  if [ "$got" -eq "$want" ]; then
+    echo "ok - $name"
+  else
+    echo "not ok - $name: exit $got, want $want"
+    failures=$((failures + 1))
+  fi
+}
+expect_xdglink 'Bash that names the real folder of a linked setting' 2 "$(command_input "ls $tmp/xdg/ystack")"
+expect_xdglink 'Bash that names the real folder of a linked setting, sibling' 0 "$(command_input "ls $tmp/xdg/ystack-tools")"
+
+# Input that jq reads only in part.
+expect 'input with a trailing brace' 2 '{"tool_name":"Read","tool_input":{"file_path":"README.md"}} {'
+expect 'input with trailing text' 2 '{"tool_name":"Read","tool_input":{"file_path":"README.md"}} x'
+expect 'input with two values' 2 '{"tool_name":"Read","tool_input":{"file_path":"README.md"}} {"tool_name":"Read","tool_input":{"file_path":"README.md"}}'
+expect 'input that is a string' 2 '"Read"'
+expect 'input that is an empty list' 2 '[]'
+
+# A jq that fails after it printed output blocks.
+mkdir "$tmp/jqbin"
+printf '#!/bin/sh\nprintf "Read\\001README.md\\001\\001\\001x"\nexit 1\n' > "$tmp/jqbin/jq"
+chmod +x "$tmp/jqbin/jq"
+printf '%s' "$(path_input Read file_path README.md)" | PATH="$tmp/jqbin:$PATH" "$hook" > /dev/null 2>&1
+if [ $? -eq 2 ]; then
+  echo 'ok - jq fails after output'
+else
+  echo 'not ok - jq fails after output'
+  failures=$((failures + 1))
+fi
+
+# A failed read of the current file blocks a Write.
+mkdir "$tmp/fakebin"
+printf '#!/bin/sh\nexit 1\n' > "$tmp/fakebin/cat"
+chmod +x "$tmp/fakebin/cat"
+printf '%s\n' "$file_text" > "$codex"
+printf '%s' "$(write_input "$codex" 'example')" | PATH="$tmp/fakebin:$PATH" "$hook" > /dev/null 2>&1
+if [ $? -eq 2 ]; then
+  echo 'ok - Write when the current file cannot be read'
+else
+  echo 'not ok - Write when the current file cannot be read'
+  failures=$((failures + 1))
+fi
+printf '%s' "$(edit_input "$codex" 'after line' 'x')" | PATH="$tmp/fakebin:$PATH" "$hook" > /dev/null 2>&1
+if [ $? -eq 2 ]; then
+  echo 'ok - Edit when the current file cannot be read'
+else
+  echo 'not ok - Edit when the current file cannot be read'
+  failures=$((failures + 1))
+fi
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures case(s) failed"

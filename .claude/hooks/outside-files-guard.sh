@@ -27,16 +27,19 @@ kit_msg="installed kit copies are never edited here. Change the kit in the repo 
 
 # read returns 0 only if the input holds a NUL byte, which valid JSON never does.
 # The fields join with a control character that jq rejects inside the first
-# three fields. The command is last, so it may hold anything. If jq fails, out
-# stays empty and the tool name check below blocks.
+# three fields. The command is last, so it may hold anything. jq reads the whole
+# input as one value (-s), so trailing text or a second value is an error. A jq
+# failure blocks.
 IFS= read -r -d '' input && block "the hook could not read its input."
-out=$(printf '%s' "$input" | jq -j '
+out=$(printf '%s' "$input" | jq -j -s '
   def chk: if test("\u0001") then error("separator") else . end;
+  if length == 1 then .[0] else error("one value") end |
   [ (.tool_name // ""),
     ((.tool_input.file_path // .tool_input.notebook_path // .tool_input.path // "") | chk),
     ((.tool_input.pattern // "") | chk),
     ((.cwd // "") | chk),
-    ((.tool_input.command // "") + "x") ] | join("\u0001")' 2>/dev/null)
+    ((.tool_input.command // "") + "x") ] | join("\u0001")' 2>/dev/null) ||
+  block "the hook could not read its input."
 tool=${out%%$'\001'*}
 rest=${out#*$'\001'}
 path=${rest%%$'\001'*}
@@ -54,9 +57,10 @@ cwd_base=${cwd:-$PWD}
 default_list=${XDG_CONFIG_HOME:-$HOME/.config}/ystack/blocked-terms.txt
 list_file=${YSTACK_BLOCKED_TERMS_FILE:-}
 
-# Sets canon_out to the real path of $1. It resolves ~, $HOME, relative paths,
-# dots and every link, also a link to a missing file. It sets kit_link to 1 when
-# the path goes through a kit skill link, before that link is followed.
+# Sets canon_out to the real path of $1. It resolves ~, $HOME, relative paths
+# (against $2, or against the tool folder), dots and every link, also a link to
+# a missing file. It sets kit_link to 1 when the path goes through a kit skill
+# link, before that link is followed.
 # shellcheck disable=SC2016,SC2088 # A path may hold a literal ~ or $HOME: the agent's text is not expanded.
 canon() {
   local rem=$1 res='' comp target cand hops=0
@@ -71,7 +75,7 @@ canon() {
   esac
   case $rem in
     /*) ;;
-    *) rem=$cwd_base/$rem ;;
+    *) rem=${2:-$cwd_base}/$rem ;;
   esac
   while [ -n "$rem" ]; do
     comp=${rem%%/*}
@@ -99,22 +103,36 @@ canon() {
   canon_out=${res:-/}
 }
 
+# root_dir is the real path of this checkout. scripts/check-public.sh changes to
+# the repo root before it reads a relative term list setting.
+hook_file=${BASH_SOURCE[0]}
+case $hook_file in
+  /*) ;;
+  *) hook_file=$PWD/$hook_file ;;
+esac
+canon "$hook_file/../../.."
+root_dir=$canon_out
+
 # Succeeds when path $1 is under the folder $2, or is that folder.
 inside() {
   [[ $1 == "$2" ]] || [[ $2 == / ]] || [[ $1 == "$2"/* ]]
 }
 
 # Sets term_paths to the real paths the term list needs shielded: each list
-# file and its folder, by the given name and by the real name.
+# file and its folder, by the given name and by the real name. A relative name
+# counts from the repo root (where check-public.sh runs) and from the tool folder.
 term_paths=()
 shield_terms() {
-  local f
+  local f base
+  term_paths=()
   for f in "$default_list" "$list_file"; do
     [ -n "$f" ] || continue
-    canon "$f"
-    term_paths+=("$canon_out" "${canon_out%/*}")
-    canon "${f%/*}"
-    term_paths+=("$canon_out")
+    for base in "$root_dir" "$cwd_base"; do
+      canon "$f" "$base"
+      term_paths+=("$canon_out" "${canon_out%/*}")
+      canon "${f%/*}" "$base"
+      term_paths+=("$canon_out")
+    done
   done
 }
 
@@ -132,30 +150,67 @@ check_terms_path() {
   done
 }
 
+# Succeeds when the text $1 holds the name $2 as a whole path part. A longer
+# name that only starts with $2 does not count.
+names_part() {
+  local s=$1 rest
+  while [[ $s == *"$2"* ]]; do
+    rest=${s#*"$2"}
+    case $rest in
+      '' | [!A-Za-z0-9_.-]*) return 0 ;;
+    esac
+    s=$rest
+  done
+  return 1
+}
+
 # Succeeds when the text names the term list or its variables or its folder.
 names_terms() {
   local s=$1 f
   local re='blocked-terms|YSTACK_BLOCKED_TERMS|(\.config|XDG_CONFIG_HOME[}]?)/ystack'
   [[ $s =~ $re ]] && return 0
+  shield_terms
   for f in "$default_list" "$list_file"; do
     [ -n "$f" ] || continue
-    [[ $s == *"${f%/*}"* ]] && return 0
+    names_part "$s" "${f%/*}" && return 0
+  done
+  for f in "${term_paths[@]}"; do
+    [ -n "$f" ] && [ "$f" != / ] || continue
+    names_part "$s" "$f" && return 0
   done
   return 1
 }
 
 # Succeeds when the command only runs scripts/check-public.sh, scripts/check.sh
-# or a tests/*.test.sh file. It may start with cd to a plain path, it may set
-# the two term variables, and it may end with 2>&1 and one tail or head. No
-# other shell syntax passes: no quotes, $, ;, &, |, backquotes or line breaks.
+# or a tests/*.test.sh file of THIS checkout. It may start with cd to a plain
+# path, it may set the two term variables, and it may end with 2>&1 and one
+# tail or head. No other shell syntax passes: no quotes, $, ;, &, |, backquotes
+# or line breaks. The script path, with the cd target and every link resolved,
+# must be a script of this checkout: a script of another checkout fails.
 only_runs() {
   local safe='[A-Za-z0-9_./:=@%+,-]'
-  local cd_part="(cd[ ]+${safe}+[ ]+&&[ ]+)?"
+  local cd_part="(cd[ ]+(${safe}+)[ ]+&&[ ]+)?"
   local assign="(YSTACK_BLOCKED_TERMS(_FILE)?=${safe}*[ ]+)*"
-  local script="((bash|sh)[ ]+)?(${safe}*/)?(scripts/(check-public|check)\\.sh|tests/[A-Za-z0-9_.-]+\\.test\\.sh)"
+  local script="((bash|sh)[ ]+)?((${safe}*/)?(scripts/(check-public|check)\\.sh|tests/[A-Za-z0-9_.-]+\\.test\\.sh))"
   local tail_part="([ ]+${safe}+)*([ ]+2>&1)?([ ]*\\|[ ]*(tail|head)([ ]+-n?[ ]*[0-9]+)?)?"
   local re="^[ ]*${cd_part}${assign}${script}${tail_part}[ ]*\$"
-  [[ $1 =~ $re ]]
+  local base=$cwd_base scr ok=1
+  [[ $1 =~ $re ]] || return 1
+  scr=${BASH_REMATCH[7]}
+  if [ -n "${BASH_REMATCH[2]}" ]; then
+    canon "${BASH_REMATCH[2]}"
+    base=$canon_out
+  fi
+  canon "$scr" "$base"
+  scr=$canon_out
+  # The paths compare exactly, with case.
+  shopt -u nocasematch
+  case $scr in
+    "$root_dir"/scripts/check.sh | "$root_dir"/scripts/check-public.sh) ok=0 ;;
+    "$root_dir"/tests/*.test.sh) [[ ${scr#"$root_dir"/tests/} == */* ]] || ok=0 ;;
+  esac
+  shopt -s nocasematch
+  return "$ok"
 }
 
 check_bash() {
@@ -210,12 +265,13 @@ read_exact() {
   file_text=''
   [ -e "$1" ] || return 0
   [ -f "$1" ] && [ -r "$1" ] || block "the hook could not read $1."
-  file_text=$(cat -- "$1"; printf x)
+  file_text=$(cat -- "$1" && printf x) || block "the hook could not read $1."
   file_text=${file_text%x}
 }
 
-# Blocks a Write that changes the kit block of file $1. The block must stay the
-# same, and a file that has none must not get one.
+# Blocks a Write that changes the kit block of file $1. The file must have the
+# block now, the new content must hold a good block, and the two must match.
+# A new file, a file with no block and content with no block all fail.
 check_write() {
   local file=$1 content cur_status cur_text
   content=$(printf '%s' "$input" | jq -j '(.tool_input.content // "") + "x"') ||
@@ -226,7 +282,6 @@ check_write() {
   cur_status=$blk_status
   cur_text=$blk_text
   extract_block "$content"
-  [ "$cur_status" = none ] && [ "$blk_status" = none ] && return 0
   [ "$cur_status" = ok ] && [ "$blk_status" = ok ] && [ "$cur_text" = "$blk_text" ] && return 0
   block "$kit_msg"
 }
@@ -332,22 +387,23 @@ if [ -z "$path" ]; then
 fi
 
 canon "$path"
-check_terms_path "$canon_out"
+path_real=$canon_out
+check_terms_path "$path_real"
 
 if [[ $tool == Glob ]]; then
   # A pattern may name the folder, or a file in it, without a path.
   [[ $pattern == *blocked-terms* ]] && block "$terms_msg"
   lit=${pattern%%[*?[{]*}
   lit=${lit%/}
-  # shellcheck disable=SC2016 # A literal $HOME in the pattern.
-case $lit in
-    /* | '~'* | '$HOME'*)
-      canon "$lit"
+  # A relative pattern counts from the search folder, as Glob does.
+  if [ -n "$lit" ]; then
+    canon "$lit" "$path_real"
+    check_terms_path "$canon_out"
+    if [[ $lit == */* ]]; then
+      canon "${lit%/*}" "$path_real"
       check_terms_path "$canon_out"
-      canon "${lit%/*}"
-      check_terms_path "$canon_out"
-      ;;
-  esac
+    fi
+  fi
 fi
 
 case $tool in
