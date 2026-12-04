@@ -53,7 +53,11 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       exit 1
     }
   fi
-  "$root/scripts/check-public.sh" range "$base" "$commit" || exit 1
+  # Each scan prints a success line. Keep it quiet, and show the output only on failure.
+  if ! scan=$("$root/scripts/check-public.sh" range "$base" "$commit" 2>&1); then
+    printf '%s\n' "$scan" >&2
+    exit 1
+  fi
 done <<EOF
 $refs
 EOF

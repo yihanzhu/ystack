@@ -32,6 +32,11 @@ STUB
 cat > "$scratch/work/scripts/check-public.sh" <<'STUB'
 #!/bin/sh
 echo "scan $*" >> "$STUB_LOG"
+if [ "${SCAN_EXIT:-0}" -ne 0 ]; then
+  echo "stub scan finding" >&2
+  exit "$SCAN_EXIT"
+fi
+echo "check-public: range clean."
 exit "${SCAN_EXIT:-0}"
 STUB
 chmod +x "$scratch/work/scripts/"*.sh "$scratch/work/.githooks/pre-push"
@@ -88,6 +93,11 @@ case $out in
   *) fail "a failing check prints its output and stops the push: [$out]" ;;
 esac
 g push -q origin :quiet 2> /dev/null
+out=$(SCAN_EXIT=1 g push -q origin HEAD:refs/heads/scanfail 2>&1)
+case $out in
+  *'stub scan finding'*) pass 'a failing scan prints its output' ;;
+  *) fail "a failing scan prints its output: [$out]" ;;
+esac
 
 SCAN_EXIT=1 expect_push 'a failing scan stops the push before the checks' refused \
   "scan range $three $four" feature
