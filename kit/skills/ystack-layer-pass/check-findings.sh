@@ -49,6 +49,8 @@ It fails when:
     after a period, after an em or en dash, or after a hyphen with a space
     before it, as in "do not. It adds no check." or "do - it is cheap";
   - a heading has no colon or no title;
+  - a heading of another level starts with an ID and a colon, as in
+    "#### V1: title";
   - Owner decision is present and empty;
   - the file has no findings.
 
@@ -228,6 +230,14 @@ BEGIN {
       else ids[id] = NR
       if (idok && title == "") fail(id ": the heading needs a colon and a title, as in \"### " id ": title\"")
       count++
+    } else {
+      # A finding heading at another level would end the finding unseen, and
+      # its parts would go unchecked. Fail closed.
+      rest = line
+      sub(/^ +/, "", rest)
+      sub(/^#+[ \t]*/, "", rest)
+      if (rest ~ /^[DCVRP][1-9][0-9]*:/)
+        fail("line " NR ": a finding heading needs ### (level 3)")
     }
     next
   }

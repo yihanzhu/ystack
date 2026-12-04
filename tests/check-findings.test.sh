@@ -462,6 +462,16 @@ expect "an unclosed fence after the last finding fails" 1 "a code fence opened a
 { echo '<!--'; finding D1; echo '-->'; } > "$f"
 expect "a block comment around a finding fails on purpose" 1 "a finding heading inside an HTML comment that opened at line 1" "$f"
 
+# A finding heading at another level would hide its parts. It fails.
+{ finding D1; echo "#### V1: t"; echo "- **Now**: n"; } > "$f"
+expect "a level-4 finding heading fails" 1 "line 9: a finding heading needs ### \\(level 3\\)" "$f"
+{ finding D1; echo "## D2: t"; echo "- **Now**: n"; } > "$f"
+expect "a level-2 finding heading fails" 1 "line 9: a finding heading needs ### \\(level 3\\)" "$f"
+{ finding D1; echo "## Findings"; echo "#### Notes"; echo "text"; } > "$f"
+expect "other headings at other levels still pass" 0 "" "$f"
+{ finding D1; echo '```markdown'; echo "#### V1: t"; echo '```'; } > "$f"
+expect "a wrong-level heading inside a fence is ignored" 0 "" "$f"
+
 # A file with problems names them. It is no parser failure.
 finding D1 "Fix=-" > "$f"
 out=$("$tool" "$f" 2>&1)
