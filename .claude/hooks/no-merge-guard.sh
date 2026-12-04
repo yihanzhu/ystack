@@ -72,7 +72,10 @@ gh_api='gh[[:space:]]+api'
 # only a read method is skipped there: any other method still counts as a write.
 value_opt="(^|[[:space:]])(-[A-Za-z]*[HqtpfF]|--header|--hostname|--input|--jq|--template|--preview|--cache|--field|--raw-field)\$"
 # A redirection at the end of a text. Bash removes it before gh reads the words.
-redirection="[0-9]*(<<[<-]?|&>>|&>|>>|>[|&]|<[&>]|[<>])[[:space:]]*[^[:space:]<>]*\$"
+# A file descriptor number counts only as a word of its own: -t2>x keeps -t2.
+redirection="(([[:space:]]|^)[0-9]+)?(<<[<-]?|&>>|&>|>>|>[|&]|<[&>]|[<>])[[:space:]]*[^[:space:]<>]*\$"
+# A text that ends in a redirection operator, so the next word is a file name.
+operator_end='[<>]$'
 # The text up to the next quoted string, and that string, read from the left.
 next_quote="^([^\"']*)(\"([^\"\\\\]|\\\\.)*\"|'[^']*')"
 
@@ -87,13 +90,15 @@ is_write() {
     value=${BASH_REMATCH[4]}
     before=${rest%%"$match"*}
     before=${before%"${before##*[![:space:]]}"}
+    rest=${rest#*"$match"}
+    [[ $value =~ $read_method ]] || return 0
+    # In > -XGET, -XGET is a file name.
+    [[ $before =~ $operator_end ]] && continue
     # In -t 2>/dev/null -XGET, -t still takes -XGET as its value.
     while [[ $before =~ $redirection ]]; do
       before=${before:0:${#before}-${#BASH_REMATCH[0]}}
       before=${before%"${before##*[![:space:]]}"}
     done
-    rest=${rest#*"$match"}
-    [[ $value =~ $read_method ]] || return 0
     [[ $before =~ $value_opt ]] && continue
     # In -tXGET, -t takes XGET as its value.
     [[ $flag == -*[HqtpfF]*X ]] && continue
