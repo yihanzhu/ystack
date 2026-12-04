@@ -2,32 +2,63 @@
 # Before a push: scans each new commit with the public-repo check, then runs
 # every check on the pushed commit. CI scans a branch only once it has a PR, and
 # the branch is public as soon as it is pushed. `git push --no-verify` skips this.
-root=$(git rev-parse --show-toplevel) || exit 1
-head=$(git rev-parse HEAD) || exit 1
+
+# The checks make scratch repositories. Git's own variables, such as GIT_DIR
+# from `git --git-dir`, would point them at this one. Without them, the hook
+# finds its repo from its own path, as scripts/check.sh does.
+# shellcheck disable=SC2046 # One variable name per word.
+unset $(git rev-parse --local-env-vars)
+if ! root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel) || ! cd "$root"; then
+  echo "pre-push: cannot find the checkout of $0. Push from inside it." >&2
+  exit 1
+fi
 remote=$1
-pushed=false
+refs=$(cat)
+
+# Prints the checked-out commit when no tracked file differs from it.
+clean_head() {
+  if ! status=$(git status --porcelain --untracked-files=no) || [ -n "$status" ]; then
+    echo "pre-push: the checks run on the work tree. Commit or stash your changes first." >&2
+    return 1
+  fi
+  git rev-parse HEAD
+}
+
+pushes=false
+while read -r _ local_sha _ _; do
+  case $local_sha in *[!0]*) pushes=true ;; esac
+done <<EOF
+$refs
+EOF
+$pushes || exit 0 # a deletion pushes no commit
+head=$(clean_head) || exit 1
+
 while read -r local_ref local_sha remote_ref remote_sha; do
-  case $local_sha in *[!0]*) ;; *) continue ;; esac # a deletion pushes no commit
-  if [ "$local_sha" != "$head" ]; then
+  case $local_sha in *[!0]*) ;; *) continue ;; esac
+  commit=$(git rev-parse --verify -q "$local_sha^{commit}") || commit=
+  if [ "$commit" != "$head" ]; then
     echo "pre-push: $local_ref is not the checked-out commit. Push it from its own checkout, so its checks run." >&2
     exit 1
   fi
+  base=
   case $remote_sha in
-    *[!0]*) git cat-file -e "$remote_sha^{commit}" 2> /dev/null && base=$remote_sha ;;
-    *) base= ;;
+    *[!0]*) base=$(git rev-parse --verify -q "$remote_sha^{commit}") || base= ;;
   esac
   if [ -z "$base" ]; then
-    base=$(git merge-base "$local_sha" "refs/remotes/$remote/main" 2> /dev/null) || {
+    base=$(git merge-base "$commit" "refs/remotes/$remote/main" 2> /dev/null) || {
       echo "pre-push: no $remote/main to compare $remote_ref with. Run git fetch $remote first." >&2
       exit 1
     }
   fi
-  "$root/scripts/check-public.sh" range "$base" "$local_sha" || exit 1
-  pushed=true
-done
-$pushed || exit 0
-if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-  echo "pre-push: the checks run on the work tree. Commit or stash your changes first." >&2
+  "$root/scripts/check-public.sh" range "$base" "$commit" || exit 1
+done <<EOF
+$refs
+EOF
+
+# The checks must run on the commit that was scanned.
+now=$(clean_head) || exit 1
+if [ "$now" != "$head" ]; then
+  echo "pre-push: the checked-out commit changed during the scan. Push again." >&2
   exit 1
 fi
 exec "$root/scripts/check.sh"

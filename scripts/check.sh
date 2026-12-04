@@ -23,6 +23,10 @@ for arg; do
   esac
 done
 
+# The tests make scratch repositories. Git's own variables, such as GIT_DIR
+# from a hook, would point them at this one.
+# shellcheck disable=SC2046 # One variable name per word.
+unset $(git rev-parse --local-env-vars)
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
 
@@ -42,12 +46,19 @@ fi
 # The commit and push hooks run the public-repo check only when Git uses them.
 # CI checks out a fresh copy without them and scans in its guard job instead.
 echo "== git hooks"
+hooks_ok=true
+not_run=$(git ls-files -s -- .githooks | awk '$1 != "100755" { print $4 }')
+if [ -n "$not_run" ]; then
+  echo "Git skips a hook that is not executable: ${not_run//$'\n'/ }. Run: git update-index --chmod=+x FILE"
+  hooks_ok=false
+fi
 if [ -n "${GITHUB_ACTIONS:-}" ]; then
-  echo "skipped in CI"
+  echo "hooks path not checked in CI"
 elif [ "$(git config core.hooksPath)" != .githooks ]; then
   echo "Git does not run this repo's hooks. Run: git config core.hooksPath .githooks"
-  failed+=("git hooks")
+  hooks_ok=false
 fi
+$hooks_ok || failed+=("git hooks")
 
 # The public-repo test needs the pinned gitleaks. This also installs it in CI.
 echo "== gitleaks"

@@ -2,9 +2,11 @@
 # Checks .githooks/pre-push in a scratch repository whose check scripts are stubs
 # that log their arguments.
 set -u
+# shellcheck disable=SC2046 # One variable name per word.
+unset $(git rev-parse --local-env-vars)
 
 hook="$(git rev-parse --show-toplevel)/.githooks/pre-push"
-scratch=$(mktemp -d)
+scratch=$(mktemp -d) || exit 1
 trap 'rm -rf "$scratch"' EXIT
 failures=0
 log=$scratch/log
@@ -21,7 +23,7 @@ mkdir -p "$scratch/work/scripts" "$scratch/work/.githooks"
 cp "$hook" "$scratch/work/.githooks/pre-push"
 cat > "$scratch/work/scripts/check.sh" <<'STUB'
 #!/bin/sh
-echo "check" >> "$STUB_LOG"
+echo "check${GIT_DIR:+ with GIT_DIR}" >> "$STUB_LOG"
 exit "${CHECK_EXIT:-0}"
 STUB
 cat > "$scratch/work/scripts/check-public.sh" <<'STUB'
@@ -73,9 +75,33 @@ SCAN_EXIT=1 expect_push 'a failing scan stops the push before the checks' refuse
   "scan range $three $four" feature
 
 echo dirty > "$scratch/work/a.txt"
-expect_push 'a changed work tree stops the push before the checks' refused \
-  "scan range $three $four" feature
+expect_push 'a changed work tree stops the push before the scan' refused '' feature
+g push -q --no-verify origin "$two:refs/heads/old"
+expect_push 'a changed work tree does not stop a deletion' ok '' :old
 g checkout -q -- a.txt
+
+g tag -a -m t v1
+expect_push 'an annotated tag of the checked-out commit is scanned' ok \
+  "scan range $main_sha $four"$'\n'"check" v1
+
+git clone -q "$scratch/origin.git" "$scratch/other"
+git -C "$scratch/other" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m elsewhere
+git -C "$scratch/other" push -q origin HEAD:refs/heads/later
+# Git sends the refs by name, so later comes after feature.
+expect_push 'each ref finds its own base' ok \
+  "scan range $three $four"$'\n'"scan range $main_sha $four"$'\n'"check" --force feature HEAD:refs/heads/later
+
+echo five > "$scratch/work/a.txt"
+g commit -q -am five
+five=$(g rev-parse HEAD)
+: > "$log"
+# Git runs a relative hooksPath from the current folder, so push from the checkout.
+if (cd "$scratch/work" && GIT_DIR=$scratch/work/.git git push -q origin feature > /dev/null 2>&1) &&
+  [ "$(cat "$log")" = "scan range $four $five"$'\n'"check" ]; then
+  pass 'the checks run without GIT_DIR'
+else
+  fail "the checks run without GIT_DIR: log [$(tr '\n' ';' < "$log")]"
+fi
 
 g branch -q other "$two"
 expect_push 'a ref that is not checked out is refused' refused '' other
