@@ -1,0 +1,80 @@
+#!/bin/sh
+# Before a push: scans each new commit with the public-repo check, then runs
+# every check on the pushed commit. CI scans a branch only once it has a PR, and
+# the branch is public as soon as it is pushed. `git push --no-verify` skips this.
+# The full checks take one to two minutes, so an agent should give git push a
+# timeout of at least five minutes.
+
+# The checks make scratch repositories. Git's own variables, such as GIT_DIR
+# from `git --git-dir`, would point them at this one. Without them, the hook
+# finds its repo from its own path, as scripts/check.sh does.
+vars=$(git rev-parse --local-env-vars) || exit 1
+# shellcheck disable=SC2086 # One variable name per word.
+unset $vars
+if ! root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel) || ! cd "$root"; then
+  echo "pre-push: cannot find the checkout of $0. Push from inside it." >&2
+  exit 1
+fi
+remote=$1
+refs=$(cat) || exit 1
+
+# Prints the checked-out commit when no tracked file differs from it.
+clean_head() {
+  if ! status=$(git status --porcelain --untracked-files=no) || [ -n "$status" ]; then
+    echo "pre-push: the checks run on the work tree. Commit or stash your changes first." >&2
+    return 1
+  fi
+  git rev-parse HEAD
+}
+
+pushes=false
+while read -r _ local_sha _ _; do
+  case $local_sha in *[!0]*) pushes=true ;; esac
+done <<EOF
+$refs
+EOF
+$pushes || exit 0 # a deletion pushes no commit
+head=$(clean_head) || exit 1
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case $local_sha in *[!0]*) ;; *) continue ;; esac
+  commit=$(git rev-parse --verify -q "$local_sha^{commit}") || commit=
+  if [ "$commit" != "$head" ]; then
+    echo "pre-push: $local_ref is not the checked-out commit. Push it from its own checkout, so its checks run." >&2
+    exit 1
+  fi
+  base=
+  case $remote_sha in
+    *[!0]*) base=$(git rev-parse --verify -q "$remote_sha^{commit}") || base= ;;
+  esac
+  if [ -z "$base" ]; then
+    base=$(git merge-base "$commit" "refs/remotes/$remote/main" 2> /dev/null) || {
+      echo "pre-push: no $remote/main to compare $remote_ref with. Run git fetch $remote first." >&2
+      exit 1
+    }
+  fi
+  # Each scan prints a success line. Keep it quiet, and show the output only on failure.
+  if ! scan=$("$root/scripts/check-public.sh" range "$base" "$commit" 2>&1); then
+    printf '%s\n' "$scan" >&2
+    exit 1
+  fi
+done <<EOF
+$refs
+EOF
+
+# The checks must run on the commit that was scanned.
+now=$(clean_head) || exit 1
+if [ "$now" != "$head" ]; then
+  echo "pre-push: the checked-out commit changed during the scan. Push again." >&2
+  exit 1
+fi
+# A passing run prints one line. The full output is long and fills an agent's
+# context. A failing run prints all of it.
+if out=$("$root/scripts/check.sh" 2>&1); then
+  echo "pre-push: all checks passed."
+else
+  status=$?
+  printf '%s\n' "$out"
+  echo "pre-push: checks failed; the push stops." >&2
+  exit "$status"
+fi
