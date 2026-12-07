@@ -52,10 +52,54 @@ holds() {
   grep -q -F -- "$2" "$1"
 }
 
+# Succeeds when each import line in the files given names an existing file. An
+# import line is "@PATH" with no white space, as the installer requires. A line
+# with white space is prose, not an import. A relative PATH counts from the folder
+# of the file that holds the line. With the first argument -g, the files are
+# generated blocks, and "~/" counts from HOME. In a source file, "~/" is not
+# expanded, so a scratch HOME cannot hide a missing target. A line may end in a
+# carriage return; the check drops it. The call fails when an argument is not a
+# readable regular file. A file with no import passes.
+imports_resolve() {
+  local generated=0 f dir line path bad=0 msgs=''
+  if [ "${1-}" = -g ]; then generated=1; shift; fi
+  for f in "$@"; do
+    if [ ! -f "$f" ] || [ ! -r "$f" ]; then
+      msgs="$msgs"$'unreadable file: '"$f"$'\n'
+      bad=1
+      continue
+    fi
+    dir=$(dirname "$f")
+    while IFS= read -r line || [ -n "$line" ]; do
+      line=${line%$'\r'}
+      case $line in
+        @*[[:space:]]*) continue ;;
+        @?*) ;;
+        *) continue ;;
+      esac
+      path=${line#@}
+      case $path in
+        \~/*) if [ "$generated" -eq 1 ]; then path=$HOME/${path#\~/}; else path=$dir/$path; fi ;;
+        /*) ;;
+        *) path=$dir/$path ;;
+      esac
+      [ -f "$path" ] || { msgs="$msgs"$'missing import: '"$line in $f"$'\n'; bad=1; }
+    done < "$f"
+  done
+  printf '%s' "$msgs" >> "$scratch/out"
+  [ "$bad" -eq 0 ]
+}
+
 name='fresh install writes both blocks'
 if run 0 && holds "$claude" "@~/git/ystack/kit/rules/working-preferences.md" &&
   holds "$claude" "@~/git/ystack/kit/rules/claude.md" &&
   holds "$codex" "## Working preferences" && holds "$codex" "## Codex model routing"; then pass "$name"; else fail "$name"; fi
+
+# Runs right after the install, before any test writes into the scratch HOME.
+# A later file under HOME could make a bad import resolve.
+: > "$scratch/out"
+name='every import in the installed Claude block names an existing file'
+if imports_resolve -g "$claude"; then pass "$name"; else fail "$name"; fi
 
 name='check reports a current install'
 if run 0 --check && holds "$scratch/out" "is current"; then pass "$name"; else fail "$name"; fi
@@ -168,8 +212,11 @@ if run 0 && [ -f "$commands/yshifu.md" ]; then pass "$name"; else fail "$name"; 
 kit_repo "$scratch/elsewhere"
 name='a kit outside HOME is imported by its full path'
 # A second kit in the same HOME would clash with the first kit's skill links.
+# The check runs with that install's HOME, so a path under the first HOME fails.
+: > "$scratch/out"
 if HOME=$scratch/home-elsewhere run_at 0 "$scratch/elsewhere/kit/install.sh" &&
-  holds "$scratch/home-elsewhere/.claude/CLAUDE.md" "@$scratch/elsewhere/kit/rules/claude.md"; then
+  holds "$scratch/home-elsewhere/.claude/CLAUDE.md" "@$scratch/elsewhere/kit/rules/claude.md" &&
+  HOME=$scratch/home-elsewhere imports_resolve -g "$scratch/home-elsewhere/.claude/CLAUDE.md"; then
   pass "$name"
 else
   fail "$name"
@@ -266,6 +313,115 @@ else
   fail "$name"
 fi
 cp "$scratch/codex-rules" "$kit/rules/codex.md"
+
+: > "$scratch/out"
+name='every @ import in kit/rules names an existing file'
+if imports_resolve "$root"/kit/rules/*.md; then pass "$name"; else fail "$name"; fi
+
+mkdir -p "$scratch/bad-rules"
+printf '%s\n' 'text' '@missing.md' > "$scratch/bad-rules/a.md"
+: > "$scratch/out"
+name='an import of a missing file is caught'
+if ! imports_resolve "$scratch/bad-rules/a.md" && holds "$scratch/out" 'missing import: @missing.md'; then
+  pass "$name"
+else
+  fail "$name"
+fi
+printf '%s\n' '@b.md' 'see @missing.md in a sentence' '@alice please review' > "$scratch/bad-rules/a.md"
+: > "$scratch/bad-rules/b.md"
+: > "$scratch/out"
+name='a line with white space is prose, not an import'
+if imports_resolve "$scratch/bad-rules/a.md" && ! holds "$scratch/out" 'missing import'; then
+  pass "$name"
+else
+  fail "$name"
+fi
+printf '%s\n' '@./b.md' > "$scratch/bad-rules/a.md"
+name='an import with a ./ prefix resolves'
+if imports_resolve "$scratch/bad-rules/a.md"; then pass "$name"; else fail "$name"; fi
+rm "$scratch/bad-rules/b.md"
+printf '%s\n' '@b.md' > "$scratch/bad-rules/a.md"
+name='a relative import counts from the folder of its file'
+if ! imports_resolve "$scratch/bad-rules/a.md" && : > "$scratch/bad-rules/b.md" &&
+  imports_resolve "$scratch/bad-rules/a.md"; then
+  pass "$name"
+else
+  fail "$name"
+fi
+printf '%s\n%s' '@b.md' '@gone.md' > "$scratch/bad-rules/a.md"
+name='an import on a last line with no newline is checked'
+if ! imports_resolve "$scratch/bad-rules/a.md"; then pass "$name"; else fail "$name"; fi
+printf '%s\n' '@b.md' > "$scratch/bad-rules/a.md"
+: > "$scratch/out"
+name='a file that cannot be read fails the check'
+if ! imports_resolve "$scratch/bad-rules/a.md" "$scratch/bad-rules/none.md" &&
+  holds "$scratch/out" 'unreadable file'; then
+  pass "$name"
+else
+  fail "$name"
+fi
+mkdir -p "$scratch/bad-rules/dir.md"
+: > "$scratch/out"
+name='a directory in place of a rule file fails the check'
+if ! imports_resolve "$scratch/bad-rules/a.md" "$scratch/bad-rules/dir.md" &&
+  holds "$scratch/out" 'unreadable file'; then
+  pass "$name"
+else
+  fail "$name"
+fi
+rmdir "$scratch/bad-rules/dir.md"
+printf '%s\n' '@b.md' > "$scratch/bad-rules/locked.md"
+chmod 000 "$scratch/bad-rules/locked.md"
+: > "$scratch/out"
+name='a file that exists but cannot be read fails the check'
+if [ -r "$scratch/bad-rules/locked.md" ]; then
+  pass "$name (skipped: this user can read any file)"
+elif ! imports_resolve "$scratch/bad-rules/locked.md" && holds "$scratch/out" 'unreadable file'; then
+  pass "$name"
+else
+  fail "$name"
+fi
+rm -f "$scratch/bad-rules/locked.md"
+printf '%s\r\n' '@missing.md' > "$scratch/bad-rules/a.md"
+printf '%s\n' '@b.md' > "$scratch/bad-rules/c.md"
+: > "$scratch/out"
+name='a missing import with a CRLF line ending is caught'
+if ! imports_resolve "$scratch/bad-rules/c.md" "$scratch/bad-rules/a.md" &&
+  holds "$scratch/out" 'missing import: @missing.md'; then
+  pass "$name"
+else
+  fail "$name"
+fi
+printf '%s\r\n' '@b.md' > "$scratch/bad-rules/a.md"
+name='a valid import with a CRLF line ending resolves'
+if imports_resolve "$scratch/bad-rules/a.md"; then pass "$name"; else fail "$name"; fi
+rm "$scratch/bad-rules/c.md"
+printf '%s\n' 'text only' > "$scratch/bad-rules/a.md"
+name='a file with no import passes the check'
+if imports_resolve "$scratch/bad-rules/a.md"; then pass "$name"; else fail "$name"; fi
+printf '%s\n' "@$scratch/bad-rules/b.md" > "$scratch/bad-rules/a.md"
+name='an absolute import resolves as it is'
+if imports_resolve "$scratch/bad-rules/a.md"; then pass "$name"; else fail "$name"; fi
+mkdir -p "$HOME/dotfiles"
+: > "$HOME/dotfiles/scratch-only.md"
+printf '%s\n' '@~/dotfiles/scratch-only.md' > "$scratch/bad-rules/a.md"
+: > "$scratch/out"
+name='a source import with ~/ is not resolved from HOME'
+if ! imports_resolve "$scratch/bad-rules/a.md" && imports_resolve -g "$scratch/bad-rules/a.md"; then
+  pass "$name"
+else
+  fail "$name"
+fi
+rm -f "$HOME/dotfiles/scratch-only.md"
+
+# The installed block must also notice a rule file that is gone.
+rm -rf "$HOME/.claude" "$HOME/.codex"
+run 0
+mv "$kit/rules/claude.md" "$scratch/claude-rules"
+: > "$scratch/out"
+name='the installed Claude block is caught when a rule file is gone'
+if ! imports_resolve -g "$claude" && holds "$scratch/out" 'missing import: @'; then pass "$name"; else fail "$name"; fi
+mv "$scratch/claude-rules" "$kit/rules/claude.md"
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures case(s) failed"
