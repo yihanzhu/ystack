@@ -120,6 +120,8 @@ branch_commit() {
 # was tested. Both must be in one statement: the title, a paragraph, a list
 # item, a heading, a table row or a line of code. Each statement goes on one
 # line. An unchecked task item ("- [ ]") states no run, so it is left out.
+# A heading's commit does not carry to the lines under it: in "## Review of
+# COMMIT" that commit is the reviewed one, not the tested one.
 ran=false
 while IFS= read -r statement; do
   grep -qE '(^|[^[:alnum:]_.-])check\.sh([^[:alnum:]_.-]|\.([^[:alnum:]_-]|$)|$)' <<< "$statement" || continue
@@ -134,12 +136,17 @@ done < <(printf '%s\n' "$title"; awk '
     line = $0; sub(/^ */, "", line); c = substr(line, 1, 1); n = 0
     while (substr(line, n + 1, 1) == c) n++
     rest = substr(line, n + 1)
-    if (fc == "" && !(c == "`" && index(rest, "`"))) { flush(); skip = 0; fc = c; fn = n; next }
+    # Code indented under an unchecked task item belongs to that item.
+    if (fc == "" && !(c == "`" && index(rest, "`"))) {
+      flush(); if ($0 ~ /^[^[:space:]]/) skip = 0; fc = c; fn = n; next
+    }
     if (fc != "" && c == fc && n >= fn && rest ~ /^[[:space:]]*$/) { fc = ""; next }
   }
-  fc != "" { print; next }
+  fc != "" { if (!skip) print; next }
   /^[[:space:]]*$/ { flush(); next }
-  /^ ? ? ?##?#?#?#?#?([[:space:]]|$)/ || /^[[:space:]]*\|/ { flush(); skip = 0; print; next }
+  /^ ? ? ?##?#?#?#?#?([[:space:]]|$)/ { flush(); skip = 0; print; next }
+  # Any line with a pipe may be a table row, with or without outer pipes.
+  /\|/ { flush(); if ($0 ~ /^[^[:space:]]/) skip = 0; if (!skip) print; next }
   /^ ? ? ?[-*_=][[:space:]]*[-*_=][[:space:]]*[-*_=][-*_=[:space:]]*$/ { flush(); skip = 0; next }
   /^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]/ {
     flush(); skip = $0 ~ /^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+\[ \]/

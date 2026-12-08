@@ -150,6 +150,13 @@ expect 'a checked task item counts' 0 '' text \
   < <(printf 'Title\n\nRoadmap step 11.\n\n- [ ] Ask for a review.\n- [x] Ran scripts/check.sh on %s.\n' "$text_id")
 expect 'a paragraph after an unchecked task item counts' 0 '' text \
   < <(printf 'Title\n\nRoadmap step 11.\n\n- [ ] Ask for a review.\n\nscripts/check.sh passed on %s.\n' "$text_id")
+expect 'a table without outer pipes keeps rows apart' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\nCheck | Result\n--- | ---\nscripts/check.sh | passed locally\nlint | passed on %s\n' "$text_id")
+# shellcheck disable=SC2016 # The backquotes are Markdown, not a command.
+expect 'code under an unchecked task item does not count' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n- [ ] Run before the merge:\n\n  ```sh\n  scripts/check.sh # on %s\n  ```\n' "$text_id")
+expect 'a commit in a heading does not carry to its list' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n## Checks run on %s\n\n- scripts/check.sh passed.\n' "$text_id")
 expect 'a commit only in the review does not count' 1 'which checks ran' code \
   < <(reviewed "$head_id" | swap "Roadmap step 11. check.sh passed on $head_id." \
     'Roadmap step 11.\n\n## Testing\n\nscripts/check.sh passed.')
