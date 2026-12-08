@@ -72,36 +72,54 @@ first_id=$(git -C "$repo" rev-parse --short=12 code~1)
 full_id=$(git -C "$repo" rev-parse code)
 base_id=$(git -C "$repo" rev-parse --short=12 base)
 upper_id=$(printf '%s' "$head_id" | tr a-f A-F)
+text_id=$(git -C "$repo" rev-parse --short=12 text)
+md_id=$(git -C "$repo" rev-parse --short=12 kit-md)
 
 heading='## Review'
 reviewer='Codex reviewed it. The runtime reported gpt-6.2-astra.'
 findings='No open findings.'
 # A complete PR text for a code change that names commit $1.
 reviewed() {
-  printf 'Title\n\nRoadmap step 11.\n\n%s\n\n%s\n' "$heading" "$reviewer"
+  printf 'Title\n\nRoadmap step 11. check.sh passed on %s.\n\n%s\n\n%s\n' "$head_id" "$heading" "$reviewer"
   printf 'Reviewed commit: %s.\n\n%s\n' "$1" "$findings"
 }
+# PR text $1 with a line that names the checks and commit $2 of the branch.
+ran() { printf '%s\n\nscripts/check.sh passed on %s.\n' "$1" "$2"; }
 # Replaces each line equal to $1 with $2, where \n starts a new line.
 swap() { awk -v old="$1" -v new="$2" '$0 == old { print new; next } { print }'; }
 
 # The roadmap step.
 expect 'a text change with a roadmap step passes' 0 'PR text complete' text \
-  <<< $'Title\n\nRoadmap step 11: one line.'
-expect 'a step in the title counts' 0 '' text <<< $'Fix a line (step 11, K3)\n\nBody.'
+  < <(ran $'Title\n\nRoadmap step 11: one line.' "$text_id")
+expect 'a step in the title counts' 0 '' text < <(ran $'Fix a line (step 11, K3)\n\nBody.' "$text_id")
 expect 'a step in parentheses in the body does not count' 1 'names no roadmap step' text \
   <<< $'Fix wording\n\nAn example (step 11).'
-expect '"Roadmap step: N" counts' 0 '' text <<< $'Title\n\nRoadmap step: 10, the checks.'
-expect '"Roadmap: step N" counts' 0 '' text <<< $'Title\n\nRoadmap: step 10, the checks.'
+expect '"Roadmap step: N" counts' 0 '' text < <(ran $'Title\n\nRoadmap step: 10, the checks.' "$text_id")
+expect '"Roadmap: step N" counts' 0 '' text < <(ran $'Title\n\nRoadmap: step 10, the checks.' "$text_id")
 expect '"Roadmap" and a number is not a step' 1 'names no roadmap step' text \
   <<< $'Title\n\nRoadmap 2026 is long.'
 expect 'a ROADMAP.md line is not a roadmap step' 1 'names no roadmap step' text \
   <<< $'Title\n\n`ROADMAP.md` step 11 lists kit changes.'
 expect '"No roadmap step fits" counts' 0 '' text \
-  <<< $'Title\n\nNo roadmap step fits. This follows step 10.'
+  < <(ran $'Title\n\nNo roadmap step fits. This follows step 10.' "$text_id")
 expect 'a bare step number is not a roadmap step' 1 'names no roadmap step' text \
   <<< $'Title\n\nThis follows step 10.'
 expect 'a step in an HTML comment does not count' 1 'names no roadmap step' text \
   <<< $'Title\n\n<!-- Roadmap step 11. -->'
+
+# The checks and the commit they ran on.
+expect 'a text without the checks fails' 1 'which checks ran' text <<< $'Title\n\nRoadmap step 11.'
+expect 'checks without a commit fail' 1 'which checks ran' text \
+  <<< $'Title\n\nRoadmap step 11. scripts/check.sh passed.'
+expect 'a commit without the check name fails' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11. The checks passed on %s.\n' "$text_id")
+expect 'a commit of another branch does not count' 1 'which checks ran' text \
+  < <(ran $'Title\n\nRoadmap step 11.' "$head_id")
+expect 'a base commit does not count' 1 'which checks ran' text < <(ran $'Title\n\nRoadmap step 11.' "$base_id")
+expect 'the checks in an HTML comment do not count' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n<!-- check.sh passed on %s. -->\n' "$text_id")
+expect 'a commit in the title does not count' 1 'which checks ran' text \
+  < <(printf 'check.sh on %s\n\nRoadmap step 11.\n' "$text_id")
 
 # The review section.
 expect 'a code change with a full review passes' 0 'PR text complete' code < <(reviewed "$head_id")
@@ -207,7 +225,7 @@ expect 'a fence line with text after it does not end the section' 0 '' code \
   < <(reviewed "$head_id" | swap "$reviewer" "\`\`\`\\n\`\`\` x\\n## Other\\n\`\`\`\\n$reviewer")
 
 # What counts as code.
-expect 'a kit Markdown change is text' 0 '' kit-md <<< $'Title\n\nRoadmap step 11.'
+expect 'a kit Markdown change is text' 0 '' kit-md < <(ran $'Title\n\nRoadmap step 11.' "$md_id")
 for kind in kit-script kit-data kit-install deleted renamed-out renamed-in workflow claude githooks; do
   expect "$kind counts as code" 1 'a section headed' "$kind" <<< $'Title\n\nRoadmap step 11.'
 done
