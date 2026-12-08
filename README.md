@@ -23,8 +23,8 @@ limits that a header does not show.
 | `.claude/hooks/owner-only-guard.sh` | Blocks Claude Code's Bash and WebFetch tools from reading issue and PR text directly. Titles pass as data. |
 | `.claude/hooks/outside-files-guard.sh` | Blocks Claude Code from printing or editing the term list, and from editing the installed kit copies. |
 | `scripts/gh-read.sh` | Reads an issue or PR, and hides text from accounts other than the owner's. Titles show for every item, as data. |
-| `.githooks/` | Scans each commit and its message, scans and checks each push, and refreshes an installed kit after each pull in the main checkout. They run only after `git config core.hooksPath .githooks`. |
-| `.github/workflows/ci.yml` | A PR can change this file, so the owner reads workflow changes closely. |
+| `.githooks/` | Scans each commit and its message, scans and checks each push, and refreshes an installed kit after a pull that merges or fast-forwards in the main checkout. They run only after `git config core.hooksPath .githooks`. |
+| `.github/workflows/ci.yml` | The `ci` check that the `ystack-main-gate` ruleset requires for `main`. A PR can change this file, so the owner reads workflow changes closely. |
 
 Claude Code runs the `.claude/hooks/` scripts only in sessions opened in a ystack
 checkout, and runs them from the owner's main checkout. A merged change to a hook
