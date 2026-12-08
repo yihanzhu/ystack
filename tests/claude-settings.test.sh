@@ -42,8 +42,11 @@ fi
 expect_hook Bash no-merge-guard.sh
 expect_hook Bash owner-only-guard.sh
 expect_hook WebFetch owner-only-guard.sh
+for tool in Bash Read Grep Glob Edit MultiEdit Write NotebookEdit; do
+  expect_hook "$tool" outside-files-guard.sh
+done
 
-for name in no-merge-guard.sh owner-only-guard.sh; do
+for name in no-merge-guard.sh owner-only-guard.sh outside-files-guard.sh; do
   if [ -f "$root/.claude/hooks/$name" ] && [ -x "$root/.claude/hooks/$name" ]; then
     pass "$name is an executable file"
   else

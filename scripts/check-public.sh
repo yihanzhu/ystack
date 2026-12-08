@@ -41,7 +41,13 @@ found=0
 # Scope "all" covers file text, paths and messages; "paths" covers paths only.
 # Home paths are caught here whatever the user name. The owner's host names belong
 # in the private term list. The GitHub user name does not: it is public, and this
-# repo needs it.
+# repo needs it. Links to shared or private AI chats are blocked, because a link
+# gives access to a chat that this repo must not expose. A link needs an id after
+# the path, so a plain mention of a site or a path passes. Host names ignore case
+# and may hold a default port, also zero-padded or empty. Dot segments before the
+# path do not hide a link, because a URL parser removes them. A link inside the path
+# of another site passes. User info before the host counts, but an at sign after
+# the first slash does not.
 # shellcheck disable=SC2016 # Literal regular expressions.
 machine_patterns=(
   'home directory path|all|(^|[^A-Za-z0-9._~:/-]|file://)/(Users|home)/[^]/[:space:]<>${}*"[]+'
@@ -51,6 +57,7 @@ machine_patterns=(
   'Mac host name|all|[A-Za-z0-9]+-(MacBook|iMac|Mac-mini|Mac-Studio|Mac-Pro)'
   'Codex trust setting|all|trust_level[[:space:]]*='
   'Codex command rule|all|prefix_rule[[:space:]]*[(]'
+  'chat share link|all|(^|[^A-Za-z0-9./@-]|//([^/?#[:space:]@]*@)?)([wW][wW][wW][.])?([cC][lL][aA][uU][dD][eE][.][aA][iI](:(0*(443|80))?)?(/([.]|%2[eE]){1,2})*/(share|chat)|[cC][hH][aA][tT][gG][pP][tT][.][cC][oO][mM](:(0*(443|80))?)?(/([.]|%2[eE]){1,2})*/(share|c)|[cC][hH][aA][tT][.][oO][pP][eE][nN][aA][iI][.][cC][oO][mM](:(0*(443|80))?)?(/([.]|%2[eE]){1,2})*/share|[gG][eE][mM][iI][nN][iI][.][gG][oO][oO][gG][lL][eE][.][cC][oO][mM](:(0*(443|80))?)?(/([.]|%2[eE]){1,2})*/share|[gG][.][cC][oO](:(0*(443|80))?)?(/([.]|%2[eE]){1,2})*/gemini/share)/[A-Za-z0-9]'
   'Claude Code local settings file|paths|(^|/)settings[.]local[.]json$'
 )
 
@@ -80,7 +87,7 @@ load_terms() {
     raw=$YSTACK_BLOCKED_TERMS
   else
     file=${YSTACK_BLOCKED_TERMS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/ystack/blocked-terms.txt}
-    [ -f "$file" ] || setup_error "no term list. See AGENTS.md."
+    [ -f "$file" ] || setup_error "no term list at $file. Put the owner's terms there, one per line, or name another file in YSTACK_BLOCKED_TERMS_FILE."
     raw=$(cat -- "$file") || setup_error "cannot read the term list."
   fi
   printf '%s\n' "$raw" > "$work/raw" || setup_error "cannot write a scratch file."
