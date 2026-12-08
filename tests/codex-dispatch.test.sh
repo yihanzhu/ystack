@@ -215,27 +215,26 @@ else
   fail "$name"
 fi
 
-# The hook splits the first 8001 characters. They end in "high" of "higher", a
-# value that the cut splits: the request is blocked, and not sent with "high".
+# The first 8000 characters end in "high" of "higher", a value that the cut
+# splits: the request is blocked, and not sent with "high".
 flags="--model $first_model --effort "
-jq -n --arg flags "$flags" --argjson pad $((7997 - ${#flags})) \
+jq -n --arg flags "$flags" --argjson pad $((7996 - ${#flags})) \
   '{tool_input: {subagent_type: "codex:codex-rescue", prompt: ((" " * $pad) + $flags + "higher Review.")}}' > "$scratch/in"
 run
 name='a flag value that the 8000-character cut splits blocks the request'
 if blocked "or 8000 characters of the prompt hold only flags"; then pass "$name"; else fail "$name"; fi
 
-# A whole word ends at character 8000, and a line break follows it.
-flags="--model $first_model --effort $first_effort "
-jq -n --arg flags "$flags" --argjson pad $((8000 - ${#flags} - 6)) \
-  '{tool_input: {subagent_type: "codex:codex-rescue", prompt: ((" " * $pad) + $flags + "Review\nthis diff.")}}' > "$scratch/in"
+# A long text with no spaces is one word, and the cut splits it.
+jq -n --arg flags "--model $first_model --effort $first_effort " \
+  '{tool_input: {subagent_type: "codex:codex-rescue", prompt: ($flags + ("请审阅以下内容。" * 1200))}}' > "$scratch/in"
 run
-name='a word that ends at character 8000 is read whole'
+name='a long text with no spaces is sent'
 if sent "Sent to Codex: $first_model, $first_effort effort."; then pass "$name"; else fail "$name"; fi
 
 # The flags fill the first 8000 characters, and a second --effort starts at
-# character 8001. The hook reads its first "-" and must not take it for text.
+# character 8000. The cut leaves its first "-", which must not count as text.
 flags="--model $first_model --effort $first_effort"
-jq -n --arg flags "$flags" --argjson pad $((7999 - ${#flags})) \
+jq -n --arg flags "$flags" --argjson pad $((7998 - ${#flags})) \
   '{tool_input: {subagent_type: "codex:codex-rescue", prompt: ((" " * $pad) + $flags + " --effort=low Review.")}}' > "$scratch/in"
 run
 name='flags past the 8000-character cut block the request'
