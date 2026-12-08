@@ -33,8 +33,12 @@ Read [`NORTH_STAR.md`](NORTH_STAR.md) for the purpose and rules, and
 | `scripts/get-gitleaks.sh` | Gets the pinned secret scanner and checks its digest. |
 | `.githooks/` | Runs the public-repo check before each commit. Before each push, scans the new commits and runs every check. Refreshes the kit after each pull. |
 | `tests/` | Tests for the checks. |
-| `.github/workflows/ci.yml` | The `ci` check that `main` requires. |
+| `.github/workflows/ci.yml` | The `ci` check that the `ystack-main-gate` ruleset requires for `main`. A PR can change this file, so the owner reads workflow changes closely. |
 | `website/` | The landing page at ystack.yihanzhu.com. |
+
+Claude Code runs the `.claude/hooks/` scripts only in sessions opened in a ystack
+checkout, and runs them from the owner's main checkout. A merged change to a hook
+is live only after that checkout is updated.
 
 ## Install the kit
 
