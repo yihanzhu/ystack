@@ -13,9 +13,9 @@ only what [`NORTH_STAR.md`](../NORTH_STAR.md) and [`ROADMAP.md`](../ROADMAP.md) 
 | `favicon.svg` | Brand mark (anvil) used as the tab icon. |
 | `og.png` | 1200×630 social preview card. Wired as `og:image`/`twitter:image`. |
 
-No build step, no dependencies, no JS framework. The only external dependency is
-Google Fonts (Fraunces + Inter), and the page degrades to system fonts if it fails
-to load.
+The only external dependency is Google Fonts (Fraunces + Inter). The page
+degrades to system fonts if it fails to load. `tests/website.test.sh` checks the
+file list, the script and stylesheet sources, and the size and type of `og.png`.
 
 ## Deploy (Cloudflare Pages)
 
@@ -39,5 +39,4 @@ cd website && python3 -m http.server 8000   # then open http://localhost:8000
 `og.png` is wired via `og:image`/`og:image:width`/`og:image:height` and
 `twitter:image`, with `twitter:card` set to `summary_large_image`. Its tagline matches
 the hero headline. To regenerate it, rasterize a self-contained card at 1200×630 (for
-example with headless Chrome `--screenshot`) and overwrite `og.png`. Keep the served
-asset a static raster.
+example with headless Chrome `--screenshot`) and overwrite `og.png`.
