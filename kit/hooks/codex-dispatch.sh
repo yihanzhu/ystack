@@ -50,6 +50,8 @@ read_table() {
     fi
     [[ $line == \|* ]] || break
     [[ $line =~ ^[\ \|:-]+$ ]] && continue
+    # A row may leave out its last pipe.
+    [[ $line == *\| ]] || line="$line|"
     rest=${line#|} n=0 model_cell='' effort_cell=''
     while [[ $rest == *\|* ]]; do
       cell=${rest%%|*} rest=${rest#*|} n=$((n + 1))
@@ -97,19 +99,21 @@ if ! command -v jq > /dev/null; then
   [[ $input =~ $codex_field ]] && block "jq is missing, so the hook cannot read this Codex request."
   exit 0
 fi
-if ! agent=$(printf '%s' "$input" | jq -r '.tool_input.subagent_type // "" | strings' 2> /dev/null); then
+if ! is_codex=$(printf '%s' "$input" | jq -r '.tool_input.subagent_type == "codex:codex-rescue"' 2> /dev/null); then
   [[ $input =~ $codex_field ]] && block "the hook could not read its input."
   exit 0
 fi
-[ "$agent" = codex:codex-rescue ] || exit 0
+[ "$is_codex" = true ] || exit 0
 
 # The first 200 words of the prompt, one per line. A word holds no white space.
+# Only the first 8000 characters are split: the flags come first, and jq splits
+# a long text slowly.
 max_words=200
 words=()
 while IFS= read -r word; do
   words+=("$word")
 done < <(printf '%s' "$input" | jq -r --argjson n "$max_words" '
-  .tool_input.prompt // "" | strings | [splits("\\s+")] | map(select(length > 0)) | .[:$n][]' 2> /dev/null)
+  .tool_input.prompt // "" | strings | .[:8000] | [splits("\\s+")] | map(select(length > 0)) | .[:$n][]' 2> /dev/null)
 
 read_table || block "it cannot read the routing table in $rules."
 usage="Start the prompt with --model MODEL --effort EFFORT, from one row of the routing table in kit/rules/codex.md (MODEL/EFFORT):${pairs% }."
@@ -138,7 +142,7 @@ while [ "$i" -lt "${#words[@]}" ]; do
 done
 
 if ! $ended && [ "${#words[@]}" -ge "$max_words" ]; then
-  block "the prompt starts with $max_words or more flags. $usage"
+  block "the first $max_words words of the prompt hold only flags and their values. $usage"
 fi
 [ "$model_count" -gt 0 ] && [ "$effort_count" -gt 0 ] ||
   block "a Codex request needs --model and --effort before its text. $usage"
@@ -160,7 +164,8 @@ if [[ $pairs != *" $model/$effort "* ]]; then
     --arg note "Codex request: $model, $effort effort, outside the routing table." '{
     systemMessage: $note,
     hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: $why}
-  }'
+  }' || block "the hook could not write its request to the owner."
   exit 0
 fi
-jq -n -c --arg note "Sent to Codex: $model, $effort effort." '{systemMessage: $note}'
+jq -n -c --arg note "Sent to Codex: $model, $effort effort." '{systemMessage: $note}' ||
+  block "the hook could not write its note to the owner."

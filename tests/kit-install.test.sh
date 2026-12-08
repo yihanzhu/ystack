@@ -259,6 +259,15 @@ else
   fail "$name"
 fi
 
+kit_repo "$scratch/it's"
+name='a kit path with a single quote is refused'
+if HOME=$scratch/home-quote run_at 2 "$scratch/it's/kit/install.sh" && holds "$scratch/out" "single quote" &&
+  [ ! -e "$scratch/home-quote/.claude/settings.json" ]; then
+  pass "$name"
+else
+  fail "$name"
+fi
+
 kit_repo "$scratch/with space"
 name='a kit path with white space is refused'
 if run_at 2 "$scratch/with space/kit/install.sh" && holds "$scratch/out" "white space"; then pass "$name"; else fail "$name"; fi
@@ -413,6 +422,15 @@ else
   fail "$name"
 fi
 
+rm "$settings"
+cat "$scratch/stale" > "$claude"
+ln -s "$claude" "$settings"
+name='a settings.json that is also the Claude rule file stops the install'
+if run 2 && holds "$scratch/out" "is also a rule file" && cmp -s "$claude" "$scratch/stale"; then
+  pass "$name"
+else
+  fail "$name"
+fi
 rm "$settings"
 printf '{}' > "$HOME/dotfiles/settings.json"
 ln -s "$HOME/dotfiles/settings.json" "$settings"

@@ -90,6 +90,12 @@ run
 name='another agent passes with no output'
 if silent; then pass "$name"; else fail "$name"; fi
 
+input "codex:codex-rescue
+" "Review this change."
+run
+name='an agent type that only starts with the Codex name passes with no output'
+if silent; then pass "$name"; else fail "$name"; fi
+
 printf '%s' '{"tool_name": "Agent", "tool_input": {"prompt": "x"}}' > "$scratch/in"
 run
 name='an Agent call with no agent type passes with no output'
@@ -194,7 +200,17 @@ if blocked "plain lower-case name"; then pass "$name"; else fail "$name"; fi
 
 codex "--model $first_model --effort $first_effort $(printf -- '--wait %.0s' $(seq 200)) --model gpt-0-test Review."
 name='a prompt that starts with 200 flags is blocked'
-if blocked "200 or more flags"; then pass "$name"; else fail "$name"; fi
+if blocked "the first 200 words of the prompt hold only flags"; then pass "$name"; else fail "$name"; fi
+
+input codex:codex-rescue "--model $first_model --effort $first_effort Review this diff: $(printf 'word %.0s' $(seq 30000))"
+start=$SECONDS
+run
+name='a long prompt is checked fast'
+if sent "Sent to Codex: $first_model, $first_effort effort." && [ $((SECONDS - start)) -le 2 ]; then
+  pass "$name"
+else
+  fail "$name"
+fi
 
 codex "--model gpt-0-test --effort minimal Review."
 name='both names stay in the reason'
@@ -232,12 +248,19 @@ name='--table fails without the table'
 if ! "$scratch/bare/kit/hooks/codex-dispatch.sh" --table > /dev/null 2>&1; then pass "$name"; else fail "$name"; fi
 
 cp "$hook" "$scratch/copy/kit/hooks/"
-awk '{ print } /^\| --- \| --- \| --- \|$/ { print "| Test work | `gpt-0-test` | `minimal` |" }' \
+awk '{ print } /^\| --- \| --- \| --- \|$/ {
+  print "| Test work | `gpt-0-test` | `minimal` |"
+  print "| Other test work | `gpt-0-other` | `minimal`"
+}' \
   "$root/kit/rules/codex.md" > "$scratch/copy/kit/rules/codex.md"
 input codex:codex-rescue "--model gpt-0-test --effort minimal Review."
 run "$scratch/copy/kit/hooks/codex-dispatch.sh"
 name='a row added to the table is sent'
 if sent "Sent to Codex: gpt-0-test, minimal effort."; then pass "$name"; else fail "$name"; fi
+input codex:codex-rescue "--model gpt-0-other --effort minimal Review."
+run "$scratch/copy/kit/hooks/codex-dispatch.sh"
+name='a row without its last pipe is read'
+if sent "Sent to Codex: gpt-0-other, minimal effort."; then pass "$name"; else fail "$name"; fi
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures case(s) failed"

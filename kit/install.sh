@@ -210,10 +210,17 @@ esac
 hook_cmd="'$kit/hooks/codex-dispatch.sh'"
 target_of "$HOME/.claude/settings.json"
 settings_file=$resolved
+if [ -e "$settings_file" ] &&
+  { [ "$settings_file" -ef "$claude_file" ] || [ "$settings_file" -ef "$codex_file" ]; }; then
+  fail "$(shown "$settings_file") is also a rule file; each needs its own file."
+fi
 settings_change=false
 status=0
+# The file is read once. Later steps use this copy.
+settings_exists=false
 if [ -e "$settings_file" ]; then
   cp "$settings_file" "$work/settings-next.before" || fail "cannot read $(shown "$settings_file")."
+  settings_exists=true
 else
   printf '{}' > "$work/settings-next.before"
 fi
@@ -239,13 +246,13 @@ case $status in
   4) fail "$(shown "$settings_file") runs kit/hooks/codex-dispatch.sh in one entry with other hooks. Fix it by hand." ;;
   *) fail "$(shown "$settings_file") is not valid JSON. Fix it by hand." ;;
 esac
-if [ ! -e "$settings_file" ]; then
-  settings_change=true
-else
-  jq . "$settings_file" > "$work/settings-now" 2> /dev/null || fail "cannot read $(shown "$settings_file")."
+if $settings_exists; then
+  jq . "$work/settings-next.before" > "$work/settings-now" 2> /dev/null || fail "cannot read $(shown "$settings_file")."
   cmp -s "$work/settings-now" "$work/settings-next" || settings_change=true
+else
+  settings_change=true
+  rm -f "$work/settings-next.before"
 fi
-[ -e "$settings_file" ] || rm -f "$work/settings-next.before"
 
 # Plans the skill links. A kit link is one whose target is exactly
 # kit/skills/<its own name>. Two destination names for one folder count once.
