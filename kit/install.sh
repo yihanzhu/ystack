@@ -9,7 +9,10 @@
 #  - the block between its marker lines in ~/.codex/AGENTS.md (kit/rules written in,
 #    because Codex has no imports),
 #  - links named kit/skills/<name> in ~/.claude/skills and ~/.agents/skills,
-#  - the parked yshifu command in ~/.claude/commands.
+#  - the parked yshifu command in ~/.claude/commands,
+#  - one PreToolUse entry in ~/.claude/settings.json that runs kit/hooks/codex-dispatch.sh
+#    on each Agent call. When that entry must change, the file is written again in jq's
+#    layout, with every other setting kept.
 # All other text and files stay byte for byte. It checks everything before it writes
 # anything, and it replaces each file in one rename. It writes nothing into this repo.
 
@@ -194,6 +197,52 @@ fi
 render "$claude_file" "$work/claude-block" "$work/claude-next"
 render "$codex_file" "$work/codex-block" "$work/codex-next"
 
+# Plans the hook entry. A kit entry is one whose command ends in
+# /kit/hooks/codex-dispatch.sh, from this checkout or an old one. The next
+# settings hold one kit entry, for this checkout. A file that has it already
+# stays as it is.
+command -v jq > /dev/null || fail "jq is required."
+hook_cmd=$kit/hooks/codex-dispatch.sh
+case $hook_cmd in
+  *[!A-Za-z0-9._/@+-]*) fail "the kit path holds a character that a hook command cannot carry. Move the checkout." ;;
+esac
+[ -x "$hook_cmd" ] || fail "kit/hooks/codex-dispatch.sh is missing or cannot run."
+target_of "$HOME/.claude/settings.json"
+settings_file=$resolved
+settings_change=false
+status=0
+if [ -e "$settings_file" ]; then
+  cp "$settings_file" "$work/settings-next.before" || fail "cannot read $(shown "$settings_file")."
+else
+  printf '{}' > "$work/settings-next.before"
+fi
+jq -s --arg cmd "$hook_cmd" '
+  def kit_hook: type == "object" and (.command | type) == "string"
+    and (.command | test("/kit/hooks/codex-dispatch\\.sh$"));
+  def kit_entry: type == "object" and (.hooks | type) == "array" and any(.hooks[]; kit_hook);
+  {matcher: "Agent|Task", hooks: [{type: "command", command: $cmd}]} as $entry
+  | if length != 1 or (.[0] | type) != "object" then "shape" | halt_error(3) else .[0] end
+  | if (.hooks // {} | type) != "object" or (.hooks.PreToolUse // [] | type) != "array"
+    then "shape" | halt_error(3) else . end
+  | (.hooks.PreToolUse // []) as $pre
+  | if any($pre[]; kit_entry and (.hooks | length) != 1) then "mixed" | halt_error(4) else . end
+  | if [$pre[] | select(kit_entry)] == [$entry] then .
+    else .hooks.PreToolUse = [($pre[] | select(kit_entry | not)), $entry] end
+' "$work/settings-next.before" > "$work/settings-next" 2> /dev/null || status=$?
+case $status in
+  0) ;;
+  3) fail "$(shown "$settings_file") is not a JSON object whose hooks and hooks.PreToolUse have the usual types. Fix it by hand." ;;
+  4) fail "$(shown "$settings_file") runs kit/hooks/codex-dispatch.sh in one entry with other hooks. Fix it by hand." ;;
+  *) fail "$(shown "$settings_file") is not valid JSON. Fix it by hand." ;;
+esac
+if [ ! -e "$settings_file" ]; then
+  settings_change=true
+else
+  jq . "$settings_file" > "$work/settings-now" 2> /dev/null || fail "cannot read $(shown "$settings_file")."
+  cmp -s "$work/settings-now" "$work/settings-next" || settings_change=true
+fi
+[ -e "$settings_file" ] || rm -f "$work/settings-next.before"
+
 # Plans the skill links. A kit link is one whose target is exactly
 # kit/skills/<its own name>. Two destination names for one folder count once.
 dests=("$HOME/.claude/skills")
@@ -242,6 +291,10 @@ if $check; then
   stale=0
   cmp -s "$work/claude-next" "$claude_file" || { echo "stale: ~/.claude/CLAUDE.md"; stale=1; }
   cmp -s "$work/codex-next" "$codex_file" || { echo "stale: ~/.codex/AGENTS.md"; stale=1; }
+  if $settings_change; then
+    echo "stale: ~/.claude/settings.json"
+    stale=1
+  fi
   for path in ${adds[@]+"${adds[@]}"}; do
     echo "stale: missing link $(shown "$path")"
     stale=1
@@ -270,8 +323,14 @@ if ! cmp -s "$work/codex-next" "$codex_file"; then
   stage "$codex_file" "$work/codex-next"
   codex_tmp=$staged
 fi
+settings_tmp=''
+if $settings_change; then
+  stage "$settings_file" "$work/settings-next"
+  settings_tmp=$staged
+fi
 [ -z "$claude_tmp" ] || unchanged_since_read "$claude_file" "$work/claude-next"
 [ -z "$codex_tmp" ] || unchanged_since_read "$codex_file" "$work/codex-next"
+[ -z "$settings_tmp" ] || unchanged_since_read "$settings_file" "$work/settings-next"
 if [ -n "$claude_tmp" ]; then
   mv -f "$claude_tmp" "$claude_file"
   echo "updated: ~/.claude/CLAUDE.md"
@@ -279,6 +338,10 @@ fi
 if [ -n "$codex_tmp" ]; then
   mv -f "$codex_tmp" "$codex_file"
   echo "updated: ~/.codex/AGENTS.md"
+fi
+if [ -n "$settings_tmp" ]; then
+  mv -f "$settings_tmp" "$settings_file"
+  echo "updated: ~/.claude/settings.json"
 fi
 
 for path in ${adds[@]+"${adds[@]}"}; do

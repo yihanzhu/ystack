@@ -33,6 +33,7 @@ kit_repo "$HOME/git/ystack"
 kit=$HOME/git/ystack/kit
 claude=$HOME/.claude/CLAUDE.md
 codex=$HOME/.codex/AGENTS.md
+settings=$HOME/.claude/settings.json
 header=$'---\ndescription: Summon yshifu, the dev-team manager, for the current repo\n---'
 
 # Runs an installer; $1 is the exit code it must return, $2 the installer.
@@ -95,6 +96,24 @@ if run 0 && holds "$claude" "@~/git/ystack/kit/rules/working-preferences.md" &&
   holds "$claude" "@~/git/ystack/kit/rules/claude.md" &&
   holds "$codex" "## Working preferences" && holds "$codex" "## Codex model routing"; then pass "$name"; else fail "$name"; fi
 
+# Succeeds when settings file $1 holds this kit's hook entry and no other kit
+# entry, after the PreToolUse entries in $2 (a JSON list, default none).
+has_entry() {
+  jq -e --arg c "$kit/hooks/codex-dispatch.sh" --argjson before "${2:-[]}" '
+    .hooks.PreToolUse == $before + [{matcher: "Agent|Task", hooks: [{type: "command", command: $c}]}]' \
+    "$1" > /dev/null 2>&1
+}
+name='fresh install adds the Codex hook entry to the Claude settings'
+if has_entry "$settings"; then pass "$name"; else fail "$name"; fi
+name='the installed hook command runs and blocks a Codex request without flags'
+hook_cmd=$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$settings")
+if printf '%s' '{"tool_input": {"subagent_type": "codex:codex-rescue", "prompt": "Review."}}' |
+  "$hook_cmd" > "$scratch/out" 2>&1; [ $? -eq 2 ] && holds "$scratch/out" "--model and --effort"; then
+  pass "$name"
+else
+  fail "$name"
+fi
+
 # Runs right after the install, before any test writes into the scratch HOME.
 # A later file under HOME could make a bad import resolve.
 : > "$scratch/out"
@@ -106,9 +125,14 @@ if run 0 --check && holds "$scratch/out" "is current"; then pass "$name"; else f
 
 cp "$claude" "$scratch/claude.before"
 cp "$codex" "$scratch/codex.before"
+cp "$settings" "$scratch/settings.before"
 name='a second run changes nothing'
 if run 0 && [ ! -s "$scratch/out" ] && cmp -s "$claude" "$scratch/claude.before" &&
-  cmp -s "$codex" "$scratch/codex.before"; then pass "$name"; else fail "$name"; fi
+  cmp -s "$codex" "$scratch/codex.before" && cmp -s "$settings" "$scratch/settings.before"; then
+  pass "$name"
+else
+  fail "$name"
+fi
 
 {
   printf '%s\n' '# Owner notes' '@~/git/other/rules.md'
@@ -302,6 +326,93 @@ if (cd "$hook_repo" && HOME=$hook_home sh .githooks/post-merge) > "$scratch/out"
 else
   fail "$name"
 fi
+
+# The hook entry in ~/.claude/settings.json.
+rm -rf "$HOME/.claude" "$HOME/.codex"
+run 0
+other='{"matcher": "Bash", "hooks": [{"type": "command", "command": "guard.sh"}]}'
+cmd=$kit/hooks/codex-dispatch.sh
+printf '{"model":"opus","hooks":{"PreToolUse":[%s,{"matcher":"Agent|Task","hooks":[{"type":"command","command":"%s"}]}]}}' \
+  "$other" "$cmd" > "$settings"
+cp "$settings" "$scratch/settings.compact"
+name='settings that hold the entry stay byte for byte'
+if run 0 && cmp -s "$settings" "$scratch/settings.compact" && run 0 --check; then pass "$name"; else fail "$name"; fi
+
+jq -n --argjson other "$other" '{
+  model: "opus", permissions: {allow: ["Bash(ls)"]},
+  hooks: {
+    PreToolUse: [
+      {matcher: "Agent", hooks: [{type: "command", command: "/old/place/kit/hooks/codex-dispatch.sh"}]},
+      $other,
+      {matcher: "Agent|Task", hooks: [{type: "command", command: "/older/kit/hooks/codex-dispatch.sh"}]}
+    ],
+    Stop: [{hooks: [{type: "command", command: "stop.sh"}]}]
+  }}' > "$settings"
+chmod 600 "$settings"
+name='check reports old kit entries as stale'
+if run 1 --check && holds "$scratch/out" "stale: ~/.claude/settings.json"; then pass "$name"; else fail "$name"; fi
+name='old kit entries become one current entry, and other settings stay'
+if run 0 && holds "$scratch/out" "updated: ~/.claude/settings.json" && has_entry "$settings" "[$other]" &&
+  jq -e '.model == "opus" and .permissions.allow == ["Bash(ls)"] and .hooks.Stop[0].hooks[0].command == "stop.sh"' \
+    "$settings" > /dev/null && run 0 --check; then
+  pass "$name"
+else
+  fail "$name"
+fi
+name='the settings file keeps its mode'
+if [ -n "$(find "$settings" -perm 600)" ]; then pass "$name"; else fail "$name"; fi
+
+# Each bad settings file stops the install before any file changes.
+sed 's/@~/@~\/old/' "$claude" > "$scratch/stale" && cat "$scratch/stale" > "$claude"
+bad_settings() {
+  printf '%s' "$1" > "$settings"
+  cp "$settings" "$scratch/settings.bad"
+  run 2 && holds "$scratch/out" "$2" && cmp -s "$settings" "$scratch/settings.bad" &&
+    cmp -s "$claude" "$scratch/stale"
+}
+name='settings that are not JSON stop the install and change nothing'
+if bad_settings '{"hooks": ' "is not valid JSON"; then pass "$name"; else fail "$name"; fi
+name='an empty settings file stops the install'
+if bad_settings '' "usual types"; then pass "$name"; else fail "$name"; fi
+name='settings that are a list stop the install'
+if bad_settings '[]' "usual types"; then pass "$name"; else fail "$name"; fi
+name='a hooks value that is not an object stops the install'
+if bad_settings '{"hooks": []}' "usual types"; then pass "$name"; else fail "$name"; fi
+name='a PreToolUse value that is not a list stops the install'
+if bad_settings '{"hooks": {"PreToolUse": {}}}' "usual types"; then pass "$name"; else fail "$name"; fi
+name='the hook command in one entry with another hook stops the install'
+if bad_settings "{\"hooks\": {\"PreToolUse\": [{\"matcher\": \"Agent\", \"hooks\": [{\"type\": \"command\", \"command\": \"$cmd\"}, {\"type\": \"command\", \"command\": \"x.sh\"}]}]}}" \
+  "in one entry with other hooks"; then
+  pass "$name"
+else
+  fail "$name"
+fi
+
+rm "$settings"
+printf '{}' > "$HOME/dotfiles/settings.json"
+ln -s "$HOME/dotfiles/settings.json" "$settings"
+name='a linked settings.json stays a link and its target gets the entry'
+if run 0 && [ -L "$settings" ] && has_entry "$HOME/dotfiles/settings.json"; then pass "$name"; else fail "$name"; fi
+rm "$settings"
+
+mkdir -p "$scratch/no-jq"
+for tool in git mktemp dirname readlink cp awk cut tr grep head tail cat cmp mkdir mv rm ln basename sed; do
+  ln -s "$(command -v "$tool")" "$scratch/no-jq/$tool"
+done
+cat "$scratch/stale" > "$claude"
+name='without jq the install stops before any file changes'
+if PATH=$scratch/no-jq run 2 && holds "$scratch/out" "jq is required" && [ ! -e "$settings" ] &&
+  cmp -s "$claude" "$scratch/stale"; then
+  pass "$name"
+else
+  fail "$name"
+fi
+run 0
+
+chmod -x "$kit/hooks/codex-dispatch.sh"
+name='a hook that cannot run stops the install'
+if run 2 && holds "$scratch/out" "cannot run"; then pass "$name"; else fail "$name"; fi
+chmod +x "$kit/hooks/codex-dispatch.sh"
 
 cp "$kit/rules/codex.md" "$scratch/codex-rules"
 printf '%s\n' '<!-- ymemory: begin -->' >> "$kit/rules/codex.md"
