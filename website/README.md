@@ -1,21 +1,7 @@
 # ystack — landing page
 
-A static, self-contained landing page for ystack, served at
-**ystack.yihanzhu.com**. It describes the kit and the layer pass. Its copy says
-only what [`NORTH_STAR.md`](../NORTH_STAR.md) and [`ROADMAP.md`](../ROADMAP.md) say.
-
-## Files
-
-| File | Purpose |
-|------|---------|
-| `index.html` | The page (single-page; entry point). |
-| `styles.css` | All styling — warm-ember theme. |
-| `favicon.svg` | Brand mark (anvil) used as the tab icon. |
-| `og.png` | 1200×630 social preview card. Wired as `og:image`/`twitter:image`. |
-
-The only external dependency is Google Fonts (Fraunces + Inter). The page
-degrades to system fonts if it fails to load. `tests/website.test.sh` checks the
-file list, the script and stylesheet sources, and the size and type of `og.png`.
+The page at **ystack.yihanzhu.com**. Its copy says only what
+[`NORTH_STAR.md`](../NORTH_STAR.md) and [`ROADMAP.md`](../ROADMAP.md) say.
 
 ## Deploy (Cloudflare Pages)
 
@@ -25,8 +11,7 @@ This folder is the publish root.
 - **Build output directory:** `website`
 - **Framework preset:** None / Static HTML
 
-Point the custom domain `ystack.yihanzhu.com` at the Pages project. That's it — the
-files are served as-is.
+Point the custom domain `ystack.yihanzhu.com` at the Pages project.
 
 To preview locally:
 
@@ -36,7 +21,6 @@ cd website && python3 -m http.server 8000   # then open http://localhost:8000
 
 ## Social preview image
 
-`og.png` is wired via `og:image`/`og:image:width`/`og:image:height` and
-`twitter:image`, with `twitter:card` set to `summary_large_image`. Its tagline matches
-the hero headline. To regenerate it, rasterize a self-contained card at 1200×630 (for
-example with headless Chrome `--screenshot`) and overwrite `og.png`.
+The tagline on `og.png` matches the hero headline. When the headline changes,
+rasterize a self-contained card at 1200×630 (for example with headless Chrome
+`--screenshot`) and overwrite `og.png`.
