@@ -105,15 +105,21 @@ if ! is_codex=$(printf '%s' "$input" | jq -r '.tool_input.subagent_type == "code
 fi
 [ "$is_codex" = true ] || exit 0
 
-# The first 200 words of the prompt, one per line. A word holds no white space.
-# Only the first 8000 characters are split: the flags come first, and jq splits
-# a long text slowly. A word that the cut splits is dropped.
-max_words=200
-words=()
-while IFS= read -r word; do
-  words+=("$word")
-done < <(printf '%s' "$input" | jq -r --argjson n "$max_words" '
-  .tool_input.prompt // "" | strings | if length > 8000 then .[:8000] | sub("\\S*$"; "") else . end | [splits("\\s+")] | map(select(length > 0)) | .[:$n][]' 2> /dev/null)
+# "cut" or "whole", then the first 200 words of the prompt, one per line. A word
+# holds no white space. Only the first 8000 characters are split: the flags come
+# first, and jq splits a long text slowly. One more character shows whether the
+# cut splits a word; a split word is dropped.
+max_words=200 max_chars=8000
+cut='' words=()
+{
+  IFS= read -r cut
+  while IFS= read -r word; do
+    words+=("$word")
+  done
+} < <(printf '%s' "$input" | jq -r --argjson n "$max_words" --argjson c "$max_chars" '
+  .tool_input.prompt // "" | strings | (length > $c) as $cut
+  | (if $cut then "cut" else "whole" end),
+    ((if $cut then .[:$c + 1] | sub("\\S*\\z"; "") else . end) | [splits("\\s+")] | map(select(length > 0)) | .[:$n][])' 2> /dev/null)
 
 read_table || block "it cannot read the routing table in $rules."
 usage="Start the prompt with --model MODEL --effort EFFORT, from one row of the routing table in kit/rules/codex.md (MODEL/EFFORT):${pairs% }."
@@ -141,8 +147,8 @@ while [ "$i" -lt "${#words[@]}" ]; do
   i=$((i + 1))
 done
 
-if ! $ended && [ "${#words[@]}" -ge "$max_words" ]; then
-  block "the first $max_words words of the prompt hold only flags and their values. $usage"
+if ! $ended && { [ "${#words[@]}" -ge "$max_words" ] || [ "$cut" = cut ]; }; then
+  block "the first $max_words words or $max_chars characters of the prompt hold only flags and their values. $usage"
 fi
 [ "$model_count" -gt 0 ] && [ "$effort_count" -gt 0 ] ||
   block "a Codex request needs --model and --effort before its text. $usage"

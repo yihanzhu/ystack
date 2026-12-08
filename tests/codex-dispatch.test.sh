@@ -200,7 +200,7 @@ if blocked "plain lower-case name"; then pass "$name"; else fail "$name"; fi
 
 codex "--model $first_model --effort $first_effort $(printf -- '--wait %.0s' $(seq 200)) --model gpt-0-test Review."
 name='a prompt that starts with 200 flags is blocked'
-if blocked "the first 200 words of the prompt hold only flags"; then pass "$name"; else fail "$name"; fi
+if blocked "the first 200 words or 8000 characters of the prompt hold only flags"; then pass "$name"; else fail "$name"; fi
 
 # jq builds the long prompt: one argument of 150 KB is too long for Linux.
 jq -n --arg head "--model $first_model --effort $first_effort Review this diff: " \
@@ -215,13 +215,31 @@ else
   fail "$name"
 fi
 
-# The 8000th character falls inside "higher": the cut word must not count as "high".
+# The hook splits the first 8001 characters. They end in "high" of "higher", a
+# value that the cut splits: the request is blocked, and not sent with "high".
 flags="--model $first_model --effort "
 jq -n --arg flags "$flags" --argjson pad $((7997 - ${#flags})) \
   '{tool_input: {subagent_type: "codex:codex-rescue", prompt: ((" " * $pad) + $flags + "higher Review.")}}' > "$scratch/in"
 run
-name='a flag value that the 8000-character cut splits is not read as a shorter value'
-if blocked "each need a value"; then pass "$name"; else fail "$name"; fi
+name='a flag value that the 8000-character cut splits blocks the request'
+if blocked "or 8000 characters of the prompt hold only flags"; then pass "$name"; else fail "$name"; fi
+
+# A whole word ends at character 8000, and a line break follows it.
+flags="--model $first_model --effort $first_effort "
+jq -n --arg flags "$flags" --argjson pad $((8000 - ${#flags} - 6)) \
+  '{tool_input: {subagent_type: "codex:codex-rescue", prompt: ((" " * $pad) + $flags + "Review\nthis diff.")}}' > "$scratch/in"
+run
+name='a word that ends at character 8000 is read whole'
+if sent "Sent to Codex: $first_model, $first_effort effort."; then pass "$name"; else fail "$name"; fi
+
+# The flags fill the first 8000 characters, and a second --effort starts at
+# character 8001. The hook reads its first "-" and must not take it for text.
+flags="--model $first_model --effort $first_effort"
+jq -n --arg flags "$flags" --argjson pad $((7999 - ${#flags})) \
+  '{tool_input: {subagent_type: "codex:codex-rescue", prompt: ((" " * $pad) + $flags + " --effort=low Review.")}}' > "$scratch/in"
+run
+name='flags past the 8000-character cut block the request'
+if blocked "or 8000 characters of the prompt hold only flags"; then pass "$name"; else fail "$name"; fi
 
 codex "--model gpt-0-test --effort minimal Review."
 name='both names stay in the reason'
