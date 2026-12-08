@@ -36,7 +36,8 @@ sent() {
 }
 # Succeeds when the hook asked the owner, with $1 in the reason.
 asked() {
-  [ "$rc" -eq 0 ] && jq -e --arg w "$1" '.hookSpecificOutput.permissionDecision == "ask"
+  [ "$rc" -eq 0 ] && jq -e --arg w "$1" '.hookSpecificOutput.hookEventName == "PreToolUse"
+    and .hookSpecificOutput.permissionDecision == "ask"
     and (.hookSpecificOutput.permissionDecisionReason | contains($w))' "$scratch/out" > /dev/null 2>&1
 }
 # Succeeds when the hook blocked the call with $1 in its message.
@@ -51,35 +52,38 @@ codex() {
   run
 }
 
-# A second reading of the table, with awk: the words in backticks in the Model
-# and Reasoning effort columns of the rows under the header.
-table_words() {
-  awk -F'|' -v col="$1" '
+# A second reading of the table, with awk. For each row under the header it
+# prints each MODEL/EFFORT pair from the words in backticks in the Model and
+# Reasoning effort columns.
+table_pairs() {
+  awk -F'|' '
+    function words(cell, out,   n) {
+      n = 0
+      while (match(cell, /`[A-Za-z0-9._-]+`/)) {
+        out[++n] = substr(cell, RSTART + 1, RLENGTH - 2)
+        cell = substr(cell, RSTART + RLENGTH)
+      }
+      return n
+    }
     /^\| *Work *\| *Model *\| *Reasoning effort *\|$/ { t = 1; next }
     t && !/^\|/ { exit }
     t && /^[ |:-]+$/ { next }
     t {
-      cell = $col
-      while (match(cell, /`[A-Za-z0-9._-]+`/)) {
-        w = substr(cell, RSTART + 1, RLENGTH - 2)
-        if (!(w in seen)) { seen[w] = 1; printf " %s", w }
-        cell = substr(cell, RSTART + RLENGTH)
-      }
-    }' "$root/kit/rules/codex.md"
+      nm = words($3, m); ne = words($4, e)
+      for (i = 1; i <= nm; i++) for (j = 1; j <= ne; j++) print m[i] "/" e[j]
+    }' "$root/kit/rules/codex.md" | awk '!seen[$0]++'
 }
-want_models=$(table_words 3)
-want_efforts=$(table_words 4)
+want_pairs=$(table_pairs | tr '\n' ' ')
 "$hook" --table > "$scratch/out" 2> "$scratch/err"
-name='the hook reads the same models and efforts from the table as awk'
-if [ -n "$want_models" ] && [ -n "$want_efforts" ] &&
-  [ "$(sed -n 1p "$scratch/out")" = "models:$want_models " ] &&
-  [ "$(sed -n 2p "$scratch/out")" = "efforts:$want_efforts " ]; then
+name='the hook reads the same rows from the table as awk'
+if [ -n "$want_pairs" ] && [ "$(sed -n 3p "$scratch/out")" = "pairs: $want_pairs" ]; then
   pass "$name"
 else
   fail "$name"
 fi
-read -r -a models <<< "$want_models"
-read -r -a efforts <<< "$want_efforts"
+read -r -a pairs <<< "$want_pairs"
+first_model=${pairs[0]%/*}
+first_effort=${pairs[0]#*/}
 
 input general-purpose "Review this change."
 run
@@ -91,54 +95,52 @@ run
 name='an Agent call with no agent type passes with no output'
 if silent; then pass "$name"; else fail "$name"; fi
 
-codex "--model ${models[0]} --effort ${efforts[0]} Read-only review of the last commit."
+codex "--model $first_model --effort $first_effort Read-only review of the last commit."
 name='a request with both flags first is sent, and the owner sees one line'
-if sent "Sent to Codex: ${models[0]}, ${efforts[0]} effort."; then pass "$name"; else fail "$name"; fi
+if sent "Sent to Codex: $first_model, $first_effort effort."; then pass "$name"; else fail "$name"; fi
 
 all=true
-for m in "${models[@]}"; do
-  for e in "${efforts[@]}"; do
-    codex "--model $m --effort $e Do the work."
-    sent "Sent to Codex: $m, $e effort." || { all=false; echo "# failed: $m $e"; }
-  done
+for pair in "${pairs[@]}"; do
+  codex "--model ${pair%/*} --effort ${pair#*/} Do the work."
+  sent "Sent to Codex: ${pair%/*}, ${pair#*/} effort." || { all=false; echo "# failed: $pair"; }
 done
-name='every model and effort in the table is sent'
+name='every row of the table is sent'
 if $all; then pass "$name"; else fail "$name"; fi
 
-codex "--wait --effort=${efforts[0]} --write
---model=${models[0]}	Fix the test."
+codex "--wait --effort=$first_effort --write
+--model=$first_model	Fix the test."
 name='the flags may come in any order, with = and other flags, across lines'
-if sent "Sent to Codex: ${models[0]}, ${efforts[0]} effort."; then pass "$name"; else fail "$name"; fi
+if sent "Sent to Codex: $first_model, $first_effort effort."; then pass "$name"; else fail "$name"; fi
 
 codex "Review the last commit."
 name='a request without the flags is blocked'
-if blocked "needs --model and --effort before its text" && grep -q -F "${models[0]}" "$scratch/err"; then
+if blocked "needs --model and --effort before its text" && grep -q -F "$first_model" "$scratch/err"; then
   pass "$name"
 else
   fail "$name"
 fi
 
-codex "Review the last commit. --model ${models[0]} --effort ${efforts[0]}"
+codex "Review the last commit. --model $first_model --effort $first_effort"
 name='flags after the text are blocked'
 if blocked "needs --model and --effort before its text"; then pass "$name"; else fail "$name"; fi
 
-codex "--model ${models[0]} Review the last commit."
+codex "--model $first_model Review the last commit."
 name='a request with only --model is blocked'
 if blocked "needs --model and --effort before its text"; then pass "$name"; else fail "$name"; fi
 
-codex "--effort ${efforts[0]} Review the last commit."
+codex "--effort $first_effort Review the last commit."
 name='a request with only --effort is blocked'
 if blocked "needs --model and --effort before its text"; then pass "$name"; else fail "$name"; fi
 
-codex "--model --effort ${efforts[0]} Review."
+codex "--model --effort $first_effort Review."
 name='a --model with no value is blocked'
 if blocked "each need a value"; then pass "$name"; else fail "$name"; fi
 
-codex "--model= --effort ${efforts[0]} Review."
+codex "--model= --effort $first_effort Review."
 name='an empty --model= is blocked'
 if blocked "each need a value"; then pass "$name"; else fail "$name"; fi
 
-codex "--model ${models[0]} --effort ${efforts[0]} --model ${models[0]} Review."
+codex "--model $first_model --effort $first_effort --model $first_model Review."
 name='a flag given twice is blocked'
 if blocked "once each"; then pass "$name"; else fail "$name"; fi
 
@@ -151,7 +153,7 @@ run
 name='a prompt that is not text is blocked'
 if blocked "needs --model and --effort"; then pass "$name"; else fail "$name"; fi
 
-codex "--model gpt-0-test --effort ${efforts[0]} Review."
+codex "--model gpt-0-test --effort $first_effort Review."
 name='a model outside the table asks the owner'
 if asked "the model gpt-0-test" && jq -e '.systemMessage | contains("outside the routing table")' "$scratch/out" > /dev/null; then
   pass "$name"
@@ -159,7 +161,7 @@ else
   fail "$name"
 fi
 
-codex "--model ${models[0]} --effort minimal Review."
+codex "--model $first_model --effort minimal Review."
 name='an effort outside the table asks the owner'
 if asked "the effort minimal" && ! grep -q 'the model' "$scratch/out"; then pass "$name"; else fail "$name"; fi
 
@@ -167,27 +169,58 @@ codex "--model gpt-0-test --effort minimal Review."
 name='a model and an effort outside the table are both named'
 if asked "the model gpt-0-test and the effort minimal"; then pass "$name"; else fail "$name"; fi
 
+# A model and an effort that the table holds, but in no one row.
+cross=''
+for m in $(printf '%s\n' "${pairs[@]%/*}" | sort -u); do
+  for e in $(printf '%s\n' "${pairs[@]#*/}" | sort -u); do
+    [[ " ${pairs[*]} " == *" $m/$e "* ]] || { cross="$m/$e"; break 2; }
+  done
+done
+name='a model and an effort from different rows ask the owner'
+if [ -z "$cross" ]; then
+  pass "$name (skipped: every model has every effort)"
+else
+  codex "--model ${cross%/*} --effort ${cross#*/} Review."
+  if asked "which no row holds"; then pass "$name"; else fail "$name"; fi
+fi
+
+codex "--model $first_model --effort $first_effort. Review."
+name='a value with punctuation is blocked'
+if blocked "plain lower-case name"; then pass "$name"; else fail "$name"; fi
+
+codex "--model $first_model --effort High Review."
+name='an upper-case value is blocked'
+if blocked "plain lower-case name"; then pass "$name"; else fail "$name"; fi
+
+codex "--model $first_model --effort $first_effort $(printf -- '--wait %.0s' $(seq 200)) --model gpt-0-test Review."
+name='a prompt that starts with 200 flags is blocked'
+if blocked "200 or more flags"; then pass "$name"; else fail "$name"; fi
+
+codex "--model gpt-0-test --effort minimal Review."
+name='both names stay in the reason'
+if asked "the model gpt-0-test and the effort minimal"; then pass "$name"; else fail "$name"; fi
+
 printf '%s' '{"tool_input": {"subagent_type": "codex:codex-rescue", "prompt": ' > "$scratch/in"
 run
 name='input that is not JSON blocks a Codex request'
 if blocked "could not read its input"; then pass "$name"; else fail "$name"; fi
-printf '%s' '{"tool_input": {"subagent_type": "general-purpose", "prompt": ' > "$scratch/in"
+printf '%s' '{"tool_input": {"subagent_type": "general-purpose", "prompt": "Find the codex:codex-rescue rules' > "$scratch/in"
 run
-name='input that is not JSON lets other calls pass'
+name='input that is not JSON lets other calls pass, even when they name the Codex agent'
 if silent; then pass "$name"; else fail "$name"; fi
 
-input codex:codex-rescue "--model ${models[0]} --effort ${efforts[0]} Review."
+input codex:codex-rescue "--model $first_model --effort $first_effort Review."
 PATH=$scratch/no-tools run
 name='without jq, a Codex request is blocked'
 if blocked "jq is missing"; then pass "$name"; else fail "$name"; fi
-input general-purpose "Review."
+input Explore "Locate the codex:codex-rescue rules."
 PATH=$scratch/no-tools run
-name='without jq, other calls pass'
+name='without jq, other calls pass, even when they name the Codex agent'
 if silent; then pass "$name"; else fail "$name"; fi
 
 mkdir -p "$scratch/bare/kit/hooks" "$scratch/copy/kit/hooks" "$scratch/copy/kit/rules"
 cp "$hook" "$scratch/bare/kit/hooks/"
-input codex:codex-rescue "--model ${models[0]} --effort ${efforts[0]} Review."
+input codex:codex-rescue "--model $first_model --effort $first_effort Review."
 run "$scratch/bare/kit/hooks/codex-dispatch.sh"
 name='without the table, a Codex request is blocked'
 if blocked "cannot read the routing table"; then pass "$name"; else fail "$name"; fi

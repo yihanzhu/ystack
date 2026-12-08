@@ -1,17 +1,20 @@
 #!/bin/bash
-# Claude Code PreToolUse hook for the Agent tool. kit/install.sh installs it for
-# every session on this machine. It holds the Codex rules for Claude:
-#  - A codex:codex-rescue prompt starts with --model and --effort, once each.
-#    Other flags, such as --write, may stand among them. Exit 2 blocks the call.
-#  - A model or effort outside the routing table in kit/rules/codex.md needs
-#    the owner's OK, because an owner's choice wins over the table. The hook asks.
+# Claude Code PreToolUse hook for the Agent tool. kit/install.sh adds it to the
+# user settings, so it runs in each Claude Code session on this machine unless
+# hooks are off. It holds the Codex rules for Claude:
+#  - A codex:codex-rescue prompt starts with --model and --effort, once each,
+#    as plain lower-case names. Other flags, such as --write, may stand among
+#    them. The first word that is no flag ends them. Exit 2 blocks the call.
+#  - A model and effort that no row of the routing table in kit/rules/codex.md
+#    holds need the owner's OK, because an owner's choice wins over the table.
+#    The hook asks.
 #  - Each request tells the owner its model and effort in one line.
 # Every other Agent call passes with no output.
 #
 #   codex-dispatch.sh          read the hook input on stdin
-#   codex-dispatch.sh --table  print the models and efforts that the table holds
+#   codex-dispatch.sh --table  print the models, efforts and rows of the table
 #
-# It uses bash builtins and jq only.
+# It uses bash builtins and jq only, and writes no temp file.
 
 export LC_ALL=C
 
@@ -20,13 +23,24 @@ case $0 in
   *) rules=../rules/codex.md ;;
 esac
 
-# Sets models and efforts to the words in backticks in the Model and Reasoning
-# effort columns of the routing table, each word once. Fails when the table is
-# missing or gives no model or no effort.
+# Sets found to the words in backticks in $1, each followed by a space.
+backticked() {
+  local text=$1 word
+  found=''
+  while [[ $text =~ \`([A-Za-z0-9._-]+)\` ]]; do
+    word=${BASH_REMATCH[1]}
+    text=${text#*"\`$word\`"}
+    found="$found$word "
+  done
+}
+
+# Reads the routing table: the rows after the "| Work | Model | Reasoning effort |"
+# header. Sets models and efforts to the words in backticks in those columns,
+# and pairs to each MODEL/EFFORT that one row holds. Each list starts and ends
+# with a space. Fails when the table is missing or holds no pair.
 read_table() {
-  local line in_table=false cells cell word
-  models=' '
-  efforts=' '
+  local line in_table=false rest n cell model_cell effort_cell row_models row_efforts m e
+  models=' ' efforts=' ' pairs=' '
   [ -f "$rules" ] && [ -r "$rules" ] || return 1
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line%$'\r'}
@@ -36,27 +50,37 @@ read_table() {
     fi
     [[ $line == \|* ]] || break
     [[ $line =~ ^[\ \|:-]+$ ]] && continue
-    IFS='|' read -r -a cells <<< "$line"
-    for cell in 2 3; do
-      line=${cells[$cell]-}
-      while [[ $line =~ \`([A-Za-z0-9._-]+)\` ]]; do
-        word=${BASH_REMATCH[1]}
-        line=${line#*"\`$word\`"}
-        if [ "$cell" = 2 ]; then
-          [[ $models == *" $word "* ]] || models="$models$word "
-        else
-          [[ $efforts == *" $word "* ]] || efforts="$efforts$word "
-        fi
+    rest=${line#|} n=0 model_cell='' effort_cell=''
+    while [[ $rest == *\|* ]]; do
+      cell=${rest%%|*} rest=${rest#*|} n=$((n + 1))
+      case $n in
+        2) model_cell=$cell ;;
+        3) effort_cell=$cell ;;
+      esac
+    done
+    backticked "$model_cell"
+    row_models=$found
+    backticked "$effort_cell"
+    row_efforts=$found
+    # The words hold no white space and no glob character, so they split safely.
+    for e in $row_efforts; do
+      [[ $efforts == *" $e "* ]] || efforts="$efforts$e "
+    done
+    for m in $row_models; do
+      [[ $models == *" $m "* ]] || models="$models$m "
+      for e in $row_efforts; do
+        [[ $pairs == *" $m/$e "* ]] || pairs="$pairs$m/$e "
       done
     done
   done < "$rules"
-  [ "$models" != ' ' ] && [ "$efforts" != ' ' ]
+  [ "$pairs" != ' ' ]
 }
 
 if [ "${1-}" = --table ]; then
   read_table || { echo "codex-dispatch: cannot read the routing table in $rules" >&2; exit 1; }
   echo "models:$models"
   echo "efforts:$efforts"
+  echo "pairs:$pairs"
   exit 0
 fi
 
@@ -67,29 +91,31 @@ block() {
 
 IFS= read -r -d '' input
 
+# Without jq, or with input that is not JSON, only the agent type field counts.
+codex_field='"subagent_type"[[:space:]]*:[[:space:]]*"codex:codex-rescue"'
 if ! command -v jq > /dev/null; then
-  [[ $input == *codex:codex-rescue* ]] && block "jq is missing, so the hook cannot read this Codex request."
+  [[ $input =~ $codex_field ]] && block "jq is missing, so the hook cannot read this Codex request."
   exit 0
 fi
 if ! agent=$(printf '%s' "$input" | jq -r '.tool_input.subagent_type // "" | strings' 2> /dev/null); then
-  [[ $input == *codex:codex-rescue* ]] && block "the hook could not read its input."
+  [[ $input =~ $codex_field ]] && block "the hook could not read its input."
   exit 0
 fi
 [ "$agent" = codex:codex-rescue ] || exit 0
 
-# The first 40 words of the prompt, one per line. A word holds no white space.
+# The first 200 words of the prompt, one per line. A word holds no white space.
+max_words=200
 words=()
 while IFS= read -r word; do
   words+=("$word")
-done < <(printf '%s' "$input" | jq -r '
-  .tool_input.prompt // "" | strings | [splits("\\s+")] | map(select(length > 0)) | .[:40][]' 2> /dev/null)
+done < <(printf '%s' "$input" | jq -r --argjson n "$max_words" '
+  .tool_input.prompt // "" | strings | [splits("\\s+")] | map(select(length > 0)) | .[:$n][]' 2> /dev/null)
 
 read_table || block "it cannot read the routing table in $rules."
-table="Take them from the routing table in kit/rules/codex.md: models${models% }; efforts${efforts% }."
-usage="Start the prompt with --model MODEL --effort EFFORT. $table"
+usage="Start the prompt with --model MODEL --effort EFFORT, from one row of the routing table in kit/rules/codex.md (MODEL/EFFORT):${pairs% }."
 
-# The flags that lead the prompt. The first word that is no flag ends them.
-model_count=0 effort_count=0 model='' effort='' i=0
+# The flags that lead the prompt.
+model_count=0 effort_count=0 model='' effort='' i=0 ended=false
 while [ "$i" -lt "${#words[@]}" ]; do
   word=${words[$i]}
   case $word in
@@ -99,7 +125,10 @@ while [ "$i" -lt "${#words[@]}" ]; do
       if [[ $value == --* ]]; then value=''; else i=$((i + 1)); fi
       ;;
     --*) flag='' ;;
-    *) break ;;
+    *)
+      ended=true
+      break
+      ;;
   esac
   case $flag in
     --model) model_count=$((model_count + 1)) model=$value ;;
@@ -108,20 +137,27 @@ while [ "$i" -lt "${#words[@]}" ]; do
   i=$((i + 1))
 done
 
+if ! $ended && [ "${#words[@]}" -ge "$max_words" ]; then
+  block "the prompt starts with $max_words or more flags. $usage"
+fi
 [ "$model_count" -gt 0 ] && [ "$effort_count" -gt 0 ] ||
   block "a Codex request needs --model and --effort before its text. $usage"
 [ "$model_count" -eq 1 ] && [ "$effort_count" -eq 1 ] ||
   block "give --model and --effort once each. $usage"
 [ -n "$model" ] && [ -n "$effort" ] || block "--model and --effort each need a value. $usage"
+name='^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$'
+[[ $model =~ $name ]] && [[ $effort =~ $name ]] ||
+  block "--model $model --effort $effort: each value is a plain lower-case name. $usage"
 
-off=''
-[[ $models == *" $model "* ]] || off="the model $model"
-if [[ $efforts != *" $effort "* ]]; then
-  off="${off:+$off and }the effort $effort"
-fi
-if [ -n "$off" ]; then
-  jq -n --arg why "Not in the routing table in kit/rules/codex.md: $off. Allow this only if the owner chose it." \
-    --arg note "Codex request: $model, $effort effort, outside the routing table." -c '{
+if [[ $pairs != *" $model/$effort "* ]]; then
+  off=''
+  [[ $models == *" $model "* ]] || off="the model $model"
+  if [[ $efforts != *" $effort "* ]]; then
+    off="${off:+$off and }the effort $effort"
+  fi
+  [ -n "$off" ] || off="the model $model with $effort effort, which no row holds"
+  jq -n -c --arg why "Not in the routing table in kit/rules/codex.md: $off. Allow this only if the owner chose it." \
+    --arg note "Codex request: $model, $effort effort, outside the routing table." '{
     systemMessage: $note,
     hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: $why}
   }'

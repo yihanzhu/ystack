@@ -12,7 +12,7 @@
 #  - the parked yshifu command in ~/.claude/commands,
 #  - one PreToolUse entry in ~/.claude/settings.json that runs kit/hooks/codex-dispatch.sh
 #    on each Agent call. When that entry must change, the file is written again in jq's
-#    layout, with every other setting kept.
+#    layout, with every other setting kept. A problem with that file stops the install.
 # All other text and files stay byte for byte. It checks everything before it writes
 # anything, and it replaces each file in one rename. It writes nothing into this repo.
 
@@ -197,16 +197,17 @@ fi
 render "$claude_file" "$work/claude-block" "$work/claude-next"
 render "$codex_file" "$work/codex-block" "$work/codex-next"
 
-# Plans the hook entry. A kit entry is one whose command ends in
-# /kit/hooks/codex-dispatch.sh, from this checkout or an old one. The next
-# settings hold one kit entry, for this checkout. A file that has it already
-# stays as it is.
+# Plans the hook entry. Its command is the hook's real path in single quotes, so
+# any character but a quote works. A kit entry is one whose command has that
+# form and ends in /kit/hooks/codex-dispatch.sh, from this checkout or an old
+# one. The next settings hold one kit entry, for this checkout. A file that has
+# it already stays as it is.
 command -v jq > /dev/null || fail "jq is required."
-hook_cmd=$kit/hooks/codex-dispatch.sh
-case $hook_cmd in
-  *[!A-Za-z0-9._/@+-]*) fail "the kit path holds a character that a hook command cannot carry. Move the checkout." ;;
+case $kit in
+  *\'*) fail "the kit path holds a single quote, which the hook command cannot carry. Move the checkout." ;;
 esac
-[ -x "$hook_cmd" ] || fail "kit/hooks/codex-dispatch.sh is missing or cannot run."
+[ -x "$kit/hooks/codex-dispatch.sh" ] || fail "kit/hooks/codex-dispatch.sh is missing or cannot run."
+hook_cmd="'$kit/hooks/codex-dispatch.sh'"
 target_of "$HOME/.claude/settings.json"
 settings_file=$resolved
 settings_change=false
@@ -216,15 +217,18 @@ if [ -e "$settings_file" ]; then
 else
   printf '{}' > "$work/settings-next.before"
 fi
-jq -s --arg cmd "$hook_cmd" '
-  def kit_hook: type == "object" and (.command | type) == "string"
-    and (.command | test("/kit/hooks/codex-dispatch\\.sh$"));
-  def kit_entry: type == "object" and (.hooks | type) == "array" and any(.hooks[]; kit_hook);
+# Exit 3: not one JSON object, or hooks, hooks.PreToolUse or an entry in it has
+# another type than usual. Exit 4: a kit command shares its entry.
+jq -s --arg cmd "$hook_cmd" --arg kit_re "^'[^']*/kit/hooks/codex-dispatch\\.sh'\$" '
+  def shape: "shape" | halt_error(3);
+  def kit_hook: type == "object" and (.command | type) == "string" and (.command | test($kit_re));
+  def kit_entry: (.hooks | type) == "array" and any(.hooks[]; kit_hook);
   {matcher: "Agent|Task", hooks: [{type: "command", command: $cmd}]} as $entry
-  | if length != 1 or (.[0] | type) != "object" then "shape" | halt_error(3) else .[0] end
-  | if (.hooks // {} | type) != "object" or (.hooks.PreToolUse // [] | type) != "array"
-    then "shape" | halt_error(3) else . end
+  | if length != 1 or (.[0] | type) != "object" then shape else .[0] end
+  | if has("hooks") and (.hooks | type) != "object" then shape else . end
+  | if (.hooks // {} | has("PreToolUse")) and (.hooks.PreToolUse | type) != "array" then shape else . end
   | (.hooks.PreToolUse // []) as $pre
+  | if any($pre[]; type != "object") then shape else . end
   | if any($pre[]; kit_entry and (.hooks | length) != 1) then "mixed" | halt_error(4) else . end
   | if [$pre[] | select(kit_entry)] == [$entry] then .
     else .hooks.PreToolUse = [($pre[] | select(kit_entry | not)), $entry] end
@@ -315,6 +319,11 @@ fi
 # Stage every file change first, so a write failure stops before any rename.
 claude_tmp=''
 codex_tmp=''
+settings_tmp=''
+if $settings_change; then
+  stage "$settings_file" "$work/settings-next"
+  settings_tmp=$staged
+fi
 if ! cmp -s "$work/claude-next" "$claude_file"; then
   stage "$claude_file" "$work/claude-next"
   claude_tmp=$staged
@@ -322,11 +331,6 @@ fi
 if ! cmp -s "$work/codex-next" "$codex_file"; then
   stage "$codex_file" "$work/codex-next"
   codex_tmp=$staged
-fi
-settings_tmp=''
-if $settings_change; then
-  stage "$settings_file" "$work/settings-next"
-  settings_tmp=$staged
 fi
 [ -z "$claude_tmp" ] || unchanged_since_read "$claude_file" "$work/claude-next"
 [ -z "$codex_tmp" ] || unchanged_since_read "$codex_file" "$work/codex-next"
