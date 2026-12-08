@@ -53,10 +53,12 @@ while IFS= read -r dir; do
   # script must be named where the agent reads.
   for script in "$dir"/*.sh; do
     [ -f "$script" ] || continue
-    if grep -qF "${script##*/}" "$dir/SKILL.md"; then
-      pass "$folder/SKILL.md names ${script##*/}"
+    # The whole file name counts, so merge-check.sh does not stand for check.sh.
+    base=${script##*/}
+    if grep -qE "(^|[^[:alnum:]_.-])${base//./\\.}([^[:alnum:]_-]|$)" "$dir/SKILL.md"; then
+      pass "$folder/SKILL.md names $base"
     else
-      fail "$folder/SKILL.md names ${script##*/}"
+      fail "$folder/SKILL.md names $base"
     fi
   done
 done < <(find -L kit/skills -mindepth 1 -maxdepth 1 -type d | sort)

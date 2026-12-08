@@ -30,8 +30,8 @@ The scripts named below are in this skill's folder, SKILL_FOLDER. Each script's 
 | --- | --- | --- | --- |
 | 1. Design | Does the design take wrong choices away, so an agent cannot make them? | Shared constants and components, schemas, types, generated assets. | Search for hand-written copies of shared code. List the schema fields that accept free text. |
 | 2. Checks | Do lints, types, tests and CI run on every change, and can they stop one? | CI steps, hooks and tests. The rules in force on main. Direct pushes to main. | Run `gate-read.sh`. Read check results on recent merged PRs. List commits on main's first-parent line that have no PR. Compare the local command with each CI step. |
-| 3. Verification | Can someone verify what the code does when it runs? | Tests on the real build and runtime. The platform layer: headers, routes, functions. Output that a person judges by looking. Evals where a model decides. What breaks outside the code: links, scheduled jobs. | For each key behavior, name a check that a plausible wrong implementation would fail. Find claims of "same output" that only an agent's word supports. |
-| 4. Written rules | Are the rules for agents written next to the code they are about? | `AGENTS.md`, notes and comments. Rules that live only in one agent's private memory. | Compare agent memory and the owner's notes with the repository. Find written rules that must hold every time. Run the agent's prompt audit (Claude Code: `/doctor prompt-audit`). |
+| 3. Verification | Can someone verify what the code does when it runs? | Tests on the real build and runtime. The platform layer: headers, routes, functions. Output that a person judges by looking. Evals where a model decides. What breaks outside the code: links, scheduled jobs. | Read the test server setup. Read what the docs say the tests do not cover. Find claims of "same output" that only an agent's word supports. For each key behavior, name a check that a plausible wrong implementation would fail. |
+| 4. Written rules | Are the rules for agents written next to the code they are about? | `AGENTS.md`, notes and comments. Rules that live only in one agent's private memory. | Compare agent memory and the owner's notes with the repository. Find written rules that must hold every time. Run the agent's own prompt audit when it has one (Claude Code: `/doctor prompt-audit`). |
 | 5. A person | Which changes must a person still look at? | Who merges, and how. Which kinds of change a check could let through. | Sort recent PRs by kind of change. Read the owner's rules on who merges. |
 
 ## A finding
@@ -64,7 +64,7 @@ A gate that exists only in writing never lets a PR merge without the owner.
 
 - Main has an enforced gate: `SKILL_FOLDER/gate-read.sh --repo OWNER/NAME` exits 0.
 - A check shows what the owner would judge by looking, for example the screenshots and content of the PR's build against main's.
-- A required check gives each PR its kind. A missing result, or the kind "owner", blocks the merge.
+- A required check gives each PR its kind. A missing result, or the kind "owner", blocks a merge without the owner's OK.
 - A workflow in the PR can post a check with the same name as the trusted job, so a green check alone proves nothing. Keep auto-merge, and any merge that trusts the green check alone, off until `gate-read.sh` shows `auto_merge_pinned: yes`. Until then, the source check under "How an agent merges" holds every time.
 
 ### Who decides the kind
@@ -84,7 +84,7 @@ A gate that exists only in writing never lets a PR merge without the owner.
 
 ### Writers without a PR
 
-Treat an unattended writer that commits to the default branch without a PR, such as a scheduled job, as a kind. Name the paths it may change, its guard, the independent check that its changes pass, and how the owner sees what it did. A missing item is a finding for the owner.
+Treat an unattended writer that commits to the default branch without a PR, such as a scheduled job, as a kind. Name the paths it may change, its guard, the independent check that its changes pass before they land, and how the owner sees what it did. A missing item is a finding for the owner.
 
 A release is always the owner's. Find who or what can create a tag or a release, what that starts, and what it publishes. Where an agent or a job can release without the owner's OK, that is a finding for the owner.
 
@@ -100,6 +100,7 @@ A release is always the owner's. Find who or what can create a tag or a release,
 ### How an agent merges
 
 - Trust a kind result only when the forge shows that the trusted job produced it: the same workflow file and job, with the file taken from main. A comment or a bot name proves nothing, because any workflow can write as the bot.
+- The kind result names the PR's head commit and the main commit it was compared with. If either one has moved, the kind check runs again before any merge.
 - Merge only with the command that `SKILL_FOLDER/merge-check.sh` prints, and run no other merge command.
 - The owner's OK is one of three things: the owner's own message in the agent's session, an approving review from the owner's forge account on the exact head commit, or a list of changes that the owner approved in the agent's session. `merge-check.sh --approval` checks the review; before a merge, also confirm that the reviewing account is the owner's. When agents act under the owner's account, the OK must come from the owner in the agent's session.
 - A list counts only for a PR that does exactly one item on it. Review the PR first. The session that wrote the PR never merges it.
