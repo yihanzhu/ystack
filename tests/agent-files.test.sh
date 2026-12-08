@@ -49,6 +49,16 @@ while IFS= read -r dir; do
   else
     fail "$folder/SKILL.md is named $folder" "front matter says '${name:-nothing}'"
   fi
+  # A skill points to its scripts instead of repeating their rules, so each
+  # script must be named where the agent reads.
+  for script in "$dir"/*.sh; do
+    [ -f "$script" ] || continue
+    if grep -qF "${script##*/}" "$dir/SKILL.md"; then
+      pass "$folder/SKILL.md names ${script##*/}"
+    else
+      fail "$folder/SKILL.md names ${script##*/}"
+    fi
+  done
 done < <(find -L kit/skills -mindepth 1 -maxdepth 1 -type d | sort)
 [ "$skills" -gt 0 ] || fail 'kit/skills holds at least one skill'
 
