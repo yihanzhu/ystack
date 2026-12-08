@@ -36,7 +36,19 @@ The scripts named below are in this skill's folder, SKILL_FOLDER. Each script's 
 
 ## A finding
 
-Write each finding in the form that `check-findings.sh --help` prints. Under Cost, name any new dependency. Add an Owner decision when the fix costs money, changes an earlier owner decision, or needs a judgment that no check can make. Give a recommendation even when the owner decides. With no recommendation, the current state stays.
+Write each finding in this form. `check-findings.sh --help` prints the exact rules.
+
+```text
+### C1: Short title
+- **Now**: what holds today, with the evidence.
+- **Gap**: what can go wrong, and how it gets through today.
+- **Fix**: the change.
+- **Layer**: the layer that the fix goes into.
+- **Cost**: small. Name any new dependency.
+- **Recommendation**: do. A reason may follow.
+```
+
+Add an Owner decision when the fix costs money, changes an earlier owner decision, or needs a judgment that no check can make. Give a recommendation even when the owner decides. With no recommendation, the current state stays.
 
 After the findings of each layer, list what stays as it is, with one reason each.
 
