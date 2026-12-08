@@ -27,7 +27,7 @@ Read [`NORTH_STAR.md`](NORTH_STAR.md) for the purpose and rules, and
 | `.claude/hooks/owner-only-guard.sh` | Blocks Claude Code from reading issue and PR text directly. |
 | `.claude/hooks/outside-files-guard.sh` | Blocks Claude Code from printing or editing the term list, and from editing the installed kit copies. |
 | `scripts/gh-read.sh` | Runs `kit/skills/ystack-layer-pass/gh-read.sh`, which reads an issue or PR and hides text from accounts other than the owner's. |
-| `scripts/check-public.sh` | Blocks the owner's blocked terms, secrets and machine-specific values. The term list is never committed. |
+| `scripts/check-public.sh` | Blocks the owner's blocked terms, secrets, chat share links and machine-specific values. The term list is never committed. |
 | `scripts/check.sh` | Runs every check in this repo: shellcheck, the tests and the public-repo tree scan. |
 | `scripts/check-pr.sh` | Checks that a PR names its roadmap step, and that a PR that changes code states its independent review. CI runs it on each PR's text. |
 | `scripts/get-gitleaks.sh` | Gets the pinned secret scanner and checks its digest. |
