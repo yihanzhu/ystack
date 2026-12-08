@@ -35,7 +35,7 @@ backticked() {
 }
 
 # Reads the routing table: the rows after the "| Work | Model | Reasoning effort |"
-# header. Sets models and efforts to the words in backticks in those columns,
+# header. A row may leave out its last pipe. Sets models and efforts to the words in backticks in those columns,
 # and pairs to each MODEL/EFFORT that one row holds. Each list starts and ends
 # with a space. Fails when the table is missing or holds no pair.
 read_table() {
@@ -45,7 +45,7 @@ read_table() {
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line%$'\r'}
     if ! $in_table; then
-      [[ $line =~ ^\|\ *Work\ *\|\ *Model\ *\|\ *Reasoning\ effort\ *\|$ ]] && in_table=true
+      [[ $line =~ ^\|\ *Work\ *\|\ *Model\ *\|\ *Reasoning\ effort\ *\|?$ ]] && in_table=true
       continue
     fi
     [[ $line == \|* ]] || break
@@ -107,13 +107,13 @@ fi
 
 # The first 200 words of the prompt, one per line. A word holds no white space.
 # Only the first 8000 characters are split: the flags come first, and jq splits
-# a long text slowly.
+# a long text slowly. A word that the cut splits is dropped.
 max_words=200
 words=()
 while IFS= read -r word; do
   words+=("$word")
 done < <(printf '%s' "$input" | jq -r --argjson n "$max_words" '
-  .tool_input.prompt // "" | strings | .[:8000] | [splits("\\s+")] | map(select(length > 0)) | .[:$n][]' 2> /dev/null)
+  .tool_input.prompt // "" | strings | if length > 8000 then .[:8000] | sub("\\S*$"; "") else . end | [splits("\\s+")] | map(select(length > 0)) | .[:$n][]' 2> /dev/null)
 
 read_table || block "it cannot read the routing table in $rules."
 usage="Start the prompt with --model MODEL --effort EFFORT, from one row of the routing table in kit/rules/codex.md (MODEL/EFFORT):${pairs% }."

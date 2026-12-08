@@ -65,7 +65,7 @@ table_pairs() {
       }
       return n
     }
-    /^\| *Work *\| *Model *\| *Reasoning effort *\|$/ { t = 1; next }
+    /^\| *Work *\| *Model *\| *Reasoning effort *\|?$/ { t = 1; next }
     t && !/^\|/ { exit }
     t && /^[ |:-]+$/ { next }
     t {
@@ -202,7 +202,10 @@ codex "--model $first_model --effort $first_effort $(printf -- '--wait %.0s' $(s
 name='a prompt that starts with 200 flags is blocked'
 if blocked "the first 200 words of the prompt hold only flags"; then pass "$name"; else fail "$name"; fi
 
-input codex:codex-rescue "--model $first_model --effort $first_effort Review this diff: $(printf 'word %.0s' $(seq 30000))"
+# jq builds the long prompt: one argument of 150 KB is too long for Linux.
+jq -n --arg head "--model $first_model --effort $first_effort Review this diff: " \
+  '{tool_name: "Agent", tool_input: {subagent_type: "codex:codex-rescue", prompt: ($head + ("word " * 30000))}}' \
+  > "$scratch/in"
 start=$SECONDS
 run
 name='a long prompt is checked fast'
@@ -211,6 +214,14 @@ if sent "Sent to Codex: $first_model, $first_effort effort." && [ $((SECONDS - s
 else
   fail "$name"
 fi
+
+# The 8000th character falls inside "higher": the cut word must not count as "high".
+flags="--model $first_model --effort "
+jq -n --arg flags "$flags" --argjson pad $((7997 - ${#flags})) \
+  '{tool_input: {subagent_type: "codex:codex-rescue", prompt: ((" " * $pad) + $flags + "higher Review.")}}' > "$scratch/in"
+run
+name='a flag value that the 8000-character cut splits is not read as a shorter value'
+if blocked "each need a value"; then pass "$name"; else fail "$name"; fi
 
 codex "--model gpt-0-test --effort minimal Review."
 name='both names stay in the reason'
@@ -261,6 +272,11 @@ input codex:codex-rescue "--model gpt-0-other --effort minimal Review."
 run "$scratch/copy/kit/hooks/codex-dispatch.sh"
 name='a row without its last pipe is read'
 if sent "Sent to Codex: gpt-0-other, minimal effort."; then pass "$name"; else fail "$name"; fi
+
+sed '/^|/s/|$//' "$root/kit/rules/codex.md" > "$scratch/copy/kit/rules/codex.md"
+"$scratch/copy/kit/hooks/codex-dispatch.sh" --table > "$scratch/out" 2> "$scratch/err"
+name='a table with no last pipes, header included, gives the same rows'
+if [ "$(sed -n 3p "$scratch/out")" = "pairs: $want_pairs" ]; then pass "$name"; else fail "$name"; fi
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures case(s) failed"

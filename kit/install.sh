@@ -341,7 +341,13 @@ if ! cmp -s "$work/codex-next" "$codex_file"; then
 fi
 [ -z "$claude_tmp" ] || unchanged_since_read "$claude_file" "$work/claude-next"
 [ -z "$codex_tmp" ] || unchanged_since_read "$codex_file" "$work/codex-next"
-[ -z "$settings_tmp" ] || unchanged_since_read "$settings_file" "$work/settings-next"
+# The settings get this check also when they need no change, so a file that
+# vanished while installing stops the install. They are renamed first.
+unchanged_since_read "$settings_file" "$work/settings-next"
+if [ -n "$settings_tmp" ]; then
+  mv -f "$settings_tmp" "$settings_file"
+  echo "updated: ~/.claude/settings.json"
+fi
 if [ -n "$claude_tmp" ]; then
   mv -f "$claude_tmp" "$claude_file"
   echo "updated: ~/.claude/CLAUDE.md"
@@ -349,10 +355,6 @@ fi
 if [ -n "$codex_tmp" ]; then
   mv -f "$codex_tmp" "$codex_file"
   echo "updated: ~/.codex/AGENTS.md"
-fi
-if [ -n "$settings_tmp" ]; then
-  mv -f "$settings_tmp" "$settings_file"
-  echo "updated: ~/.claude/settings.json"
 fi
 
 for path in ${adds[@]+"${adds[@]}"}; do
