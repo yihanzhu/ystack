@@ -231,14 +231,23 @@ run
 name='a long text with no spaces is sent'
 if sent "Sent to Codex: $first_model, $first_effort effort."; then pass "$name"; else fail "$name"; fi
 
-# The flags fill the first 8000 characters, and a second --effort starts at
-# character 8000. The cut leaves its first "-", which must not count as text.
+# The flags fill the first 8000 characters, and a second --effort follows them.
+# The cut leaves "-" or "--effort=lo" of it, which must not count as text.
 flags="--model $first_model --effort $first_effort"
-jq -n --arg flags "$flags" --argjson pad $((7998 - ${#flags})) \
-  '{tool_input: {subagent_type: "codex:codex-rescue", prompt: ((" " * $pad) + $flags + " --effort=low Review.")}}' > "$scratch/in"
+for left in '-' '--effort=lo'; do
+  jq -n --arg flags "$flags" --argjson pad $((7999 - ${#left} - ${#flags})) \
+    '{tool_input: {subagent_type: "codex:codex-rescue", prompt: ((" " * $pad) + $flags + " --effort=low Review.")}}' > "$scratch/in"
+  run
+  name="a flag that the 8000-character cut splits to \"$left\" blocks the request"
+  if blocked "or 8000 characters of the prompt hold only flags"; then pass "$name"; else fail "$name"; fi
+done
+
+# A diff line that starts with "-" is text, also when the cut splits it.
+jq -n --arg flags "--model $first_model --effort $first_effort " \
+  '{tool_input: {subagent_type: "codex:codex-rescue", prompt: ($flags + "-{\"title\":\"" + ("a" * 7951) + "\"}\n+{}\nReview this diff.")}}' > "$scratch/in"
 run
-name='flags past the 8000-character cut block the request'
-if blocked "or 8000 characters of the prompt hold only flags"; then pass "$name"; else fail "$name"; fi
+name='a long diff line that starts with "-" is sent'
+if sent "Sent to Codex: $first_model, $first_effort effort."; then pass "$name"; else fail "$name"; fi
 
 codex "--model gpt-0-test --effort minimal Review."
 name='both names stay in the reason'

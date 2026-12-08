@@ -107,9 +107,9 @@ fi
 
 # "cut" or "whole", then the first 200 words of the prompt, one per line. A word
 # holds no white space. Only the first 8000 characters are split: the flags come
-# first, and jq splits a long text slowly. When the cut leaves a last word that
-# starts with "-", that word is dropped: it can be part of a flag. Any other last
-# word stays, so a long text with no spaces still ends the flags.
+# first, and jq splits a long text slowly. When the cut leaves "-" as the last
+# word, it is dropped: it can be the start of a flag. A word that starts with "--"
+# counts as a flag anyway, and any other word as text, also when the cut splits it.
 max_words=200 max_chars=8000
 cut='' words=()
 {
@@ -120,7 +120,7 @@ cut='' words=()
 } < <(printf '%s' "$input" | jq -r --argjson n "$max_words" --argjson c "$max_chars" '
   .tool_input.prompt // "" | strings | (length > $c) as $cut
   | (if $cut then "cut" else "whole" end),
-    ((if $cut then .[:$c] | sub("(?<!\\S)-\\S*\\z"; "") else . end) | [splits("\\s+")] | map(select(length > 0)) | .[:$n][])' 2> /dev/null)
+    ((if $cut then .[:$c] | sub("(?<!\\S)-\\z"; "") else . end) | [splits("\\s+")] | map(select(length > 0)) | .[:$n][])' 2> /dev/null)
 
 read_table || block "it cannot read the routing table in $rules."
 usage="Start the prompt with --model MODEL --effort EFFORT, from one row of the routing table in kit/rules/codex.md (MODEL/EFFORT):${pairs% }."
