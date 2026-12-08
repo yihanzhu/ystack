@@ -103,7 +103,12 @@ branch_commit() {
   found=
   while IFS= read -r word; do
     [[ $word =~ ^[0-9a-fA-F]{7,40}$ ]] || continue
-    commit=$(git rev-parse -q --verify "$word^{commit}" 2> /dev/null) || continue
+    commit=$(git rev-parse -q --verify "$word^{commit}" 2> /dev/null)
+    case $? in
+      0) ;;
+      1) continue ;;
+      *) echo "check-pr: cannot read the commit $word." >&2; exit 2 ;;
+    esac
     if is_ancestor "$commit" "$head" && ! is_ancestor "$commit" "$base"; then
       found=$commit
       return
@@ -112,11 +117,26 @@ branch_commit() {
 }
 
 # Every PR says which checks ran on which commit, so a reader can tell what
-# was tested.
-branch_commit <<< "$body"
-if ! grep -qF 'check.sh' <<< "$title"$'\n'"$body" || [ -z "$found" ]; then
+# was tested. Both must be in one statement: the title, a paragraph or a list
+# item. Each statement goes on one line.
+ran=false
+while IFS= read -r statement; do
+  grep -qE '(^|[^[:alnum:]_.-])check\.sh([^[:alnum:]_-]|$)' <<< "$statement" || continue
+  branch_commit <<< "$statement"
+  if [ -n "$found" ]; then
+    ran=true
+    break
+  fi
+done < <(printf '%s\n' "$title"; awk '
+  function flush() { if (b != "") print b; b = "" }
+  /^[[:space:]]*$/ { flush(); next }
+  /^ ? ? ?([-*+]|[0-9]+[.)])[[:space:]]/ { flush() }
+  { b = (b == "" ? $0 : b " " $0) }
+  END { flush() }' <<< "$body")
+if ! $ran; then
   echo 'check-pr: the PR text does not say which checks ran on which commit. Write,'
-  echo '  for example, "check.sh passed on COMMIT", with a commit of this branch.'
+  echo '  for example, "check.sh passed on COMMIT", with a commit of this branch, in'
+  echo '  one sentence or list item.'
   failed=1
 fi
 

@@ -118,8 +118,20 @@ expect 'a commit of another branch does not count' 1 'which checks ran' text \
 expect 'a base commit does not count' 1 'which checks ran' text < <(ran $'Title\n\nRoadmap step 11.' "$base_id")
 expect 'the checks in an HTML comment do not count' 1 'which checks ran' text \
   < <(printf 'Title\n\nRoadmap step 11.\n<!-- check.sh passed on %s. -->\n' "$text_id")
-expect 'a commit in the title does not count' 1 'which checks ran' text \
+expect 'a statement in the title counts' 0 '' text \
   < <(printf 'check.sh on %s\n\nRoadmap step 11.\n' "$text_id")
+expect 'merge-check.sh is not check.sh' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11. merge-check.sh passed on %s.\n' "$text_id")
+expect 'a statement over two lines of a paragraph counts' 0 '' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\nscripts/check.sh passed\non %s.\n' "$text_id")
+# shellcheck disable=SC2016 # The backquotes are Markdown, not a command.
+expect 'a list item counts' 0 '' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n- `scripts/check.sh` passed on %s.\n' "$text_id")
+expect 'the checks and the commit in two list items fail' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n- scripts/check.sh passed.\n- Commit %s.\n' "$text_id")
+expect 'a commit only in the review does not count' 1 'which checks ran' code \
+  < <(reviewed "$head_id" | swap "Roadmap step 11. check.sh passed on $head_id." \
+    'Roadmap step 11.\n\n## Testing\n\nscripts/check.sh passed.')
 
 # The review section.
 expect 'a code change with a full review passes' 0 'PR text complete' code < <(reviewed "$head_id")
@@ -231,6 +243,18 @@ for kind in kit-script kit-data kit-install deleted renamed-out renamed-in workf
 done
 
 # Errors.
+real_git=$(command -v git)
+mkdir -p "$scratch/bin"
+printf '#!/bin/sh\ncase "$*" in *feedfacefeed*) exit 128 ;; esac\nexec "%s" "$@"\n' "$real_git" > "$scratch/bin/git"
+chmod +x "$scratch/bin/git"
+printf 'Title\n\nRoadmap step 11. check.sh passed on feedfacefeed.\n' > "$scratch/pr.txt"
+out=$(cd "$repo" && PATH="$scratch/bin:$PATH" "$check" base text "$scratch/pr.txt" 2>&1)
+if [ $? -eq 2 ] && [[ $out == *'cannot read the commit'* ]]; then
+  echo 'ok - a Git error while reading a commit is an error'
+else
+  echo "not ok - a Git error while reading a commit is an error: $out"
+  failures=$((failures + 1))
+fi
 out=$(cd "$repo" && "$check" base code "$scratch/none.txt" 2>&1)
 if [ $? -eq 2 ] && [[ $out == *'cannot read'* ]]; then
   echo 'ok - an unreadable PR text file is an error'
