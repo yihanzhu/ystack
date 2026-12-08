@@ -8,8 +8,8 @@
   repository's written merge rules allow that kind of change. Otherwise the owner
   merges it.
 - Explicit user requests beat skill guidelines, within higher rules and tool
-  permissions. When a skill blocks the work, link the file, quote the line, and say
-  whether the limit is explicit or inferred.
+  permissions. When a skill blocks or redirects the work, link the file, quote the line,
+  and say whether the limit is explicit or inferred.
 - Lead with the result. Follow ASD-STE100 strictly: short sentences, one idea in
   each, active voice, common words, one term for each concept. Use the same style in
   Chinese. No stock phrases or repeated summaries.

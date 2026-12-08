@@ -3,13 +3,13 @@
 Use these defaults when Claude Code delegates work (subagents, workflows). Explicit user
 choices and project requirements win. Use Codex only as the Codex plugin section says.
 
-| Work | Model | Effort |
+| Work | Model (alias) | Effort |
 | --- | --- | --- |
-| Coordination, architecture, diagnosis, independent review | `opus` | `high`; `xhigh` for critical safety or architecture decisions |
-| The hardest long-horizon problems, only when `opus` is not enough | `fable` | `high` |
-| Implementation under a clear plan | `sonnet` | `medium` |
-| Small, isolated edits with clear acceptance checks | `sonnet` | `low` |
-| Extraction, classification, structured log summaries | `haiku` | `low` |
+| Coordination, architecture, diagnosis, independent review | Opus 5.5 (`opus`) | `high`; `xhigh` for critical safety or architecture decisions |
+| The hardest long-horizon problems, only when Opus 5.5 is not enough | Fable 5.2 (`fable`) | `high` |
+| Implementation under a clear plan | Sonnet 5.5 (`sonnet`) | `medium` |
+| Small, isolated edits with clear acceptance checks | Sonnet 5.5 (`sonnet`) | `low` |
+| Extraction, classification, structured log summaries | Haiku 5.5 (`haiku`) | `low` |
 
 - Choose model and effort before dispatch and set them explicitly. Keep the chosen
   coder model for revisions. Diagnose a failure; do not escalate automatically.

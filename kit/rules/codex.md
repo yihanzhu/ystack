@@ -15,8 +15,9 @@ Codex does not call another provider to follow Claude routing.
   name does not select a model. Record the requested model and the model the runtime
   reports. If it reports none, say so.
 - Keep the chosen coder model for revisions. On a failure, diagnose, clarify the plan
-  or split the task; do not escalate the model.
-- Keep authors and independent reviewers separate. A reviewer does not write the fix.
+  or split the task; do not escalate the model automatically.
+- Keep authors and independent reviewers separate. Astra does judgment. A reviewer does
+  not write the fix.
   Summaries do not replace raw evidence, tests or acceptance gates.
 - Use direct tools for hashes, counts, comparisons and status queries. Delegate only
   useful, bounded work. Do not create agents just to fill these tiers.
