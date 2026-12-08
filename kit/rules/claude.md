@@ -27,11 +27,10 @@ initiative. The owner talks only to Claude.
   done, for a second diagnosis when you are stuck, and for a large implementation task
   that can run in parallel.
 - Do not use Codex for questions, small edits, or work you can finish quickly.
-- Send work through the `codex:codex-rescue` agent. Put `--model` and `--effort` in each
-  request. Take them from the Codex model routing in codex.md, which this file imports.
+- Send work through the `codex:codex-rescue` agent. Start each prompt with `--model` and
+  `--effort` from one row of the routing table in codex.md; a kit hook checks this.
   Reviews and diagnosis are read-only.
 - Do not let Codex review code that Codex wrote.
-- Tell the owner in one line when you send work to Codex. Report the model that the
-  runtime reports.
+- Tell the owner the model that the runtime reports.
 
 @codex.md
