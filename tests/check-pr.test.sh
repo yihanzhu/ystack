@@ -129,6 +129,27 @@ expect 'a list item counts' 0 '' text \
   < <(printf 'Title\n\nRoadmap step 11.\n\n- `scripts/check.sh` passed on %s.\n' "$text_id")
 expect 'the checks and the commit in two list items fail' 1 'which checks ran' text \
   < <(printf 'Title\n\nRoadmap step 11.\n\n- scripts/check.sh passed.\n- Commit %s.\n' "$text_id")
+expect 'check.sh.log is not check.sh' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11. Attached scripts/check.sh.log for %s.\n' "$text_id")
+expect 'a statement does not run into a heading' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\nscripts/check.sh passed.\n## Notes\nCommit %s.\n' "$text_id")
+expect 'a statement does not run into a rule line' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\nscripts/check.sh passed.\n***\nCommit %s.\n' "$text_id")
+expect 'table rows are apart' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n| scripts/check.sh | passed |\n| Commit | %s |\n' "$text_id")
+expect 'a table row counts' 0 '' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n| Check | Result |\n| --- | --- |\n| scripts/check.sh | passed on %s |\n' "$text_id")
+# shellcheck disable=SC2016 # The backquotes are Markdown, not a command.
+expect 'a statement does not run into code' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\nscripts/check.sh passed.\n```\n%s\n```\n' "$text_id")
+expect 'an unchecked task item does not count' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n- [ ] Run scripts/check.sh on %s.\n' "$text_id")
+expect 'a later paragraph of an unchecked task item does not count' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n- [ ] Before the merge:\n\n  scripts/check.sh passes on %s.\n' "$text_id")
+expect 'a checked task item counts' 0 '' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n- [ ] Ask for a review.\n- [x] Ran scripts/check.sh on %s.\n' "$text_id")
+expect 'a paragraph after an unchecked task item counts' 0 '' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n- [ ] Ask for a review.\n\nscripts/check.sh passed on %s.\n' "$text_id")
 expect 'a commit only in the review does not count' 1 'which checks ran' code \
   < <(reviewed "$head_id" | swap "Roadmap step 11. check.sh passed on $head_id." \
     'Roadmap step 11.\n\n## Testing\n\nscripts/check.sh passed.')

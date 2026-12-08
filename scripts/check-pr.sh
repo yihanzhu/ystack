@@ -117,20 +117,34 @@ branch_commit() {
 }
 
 # Every PR says which checks ran on which commit, so a reader can tell what
-# was tested. Both must be in one statement: the title, a paragraph or a list
-# item. Each statement goes on one line.
+# was tested. Both must be in one statement: the title, a paragraph, a list
+# item, a heading, a table row or a line of code. Each statement goes on one
+# line. An unchecked task item ("- [ ]") states no run, so it is left out.
 ran=false
 while IFS= read -r statement; do
-  grep -qE '(^|[^[:alnum:]_.-])check\.sh([^[:alnum:]_-]|$)' <<< "$statement" || continue
+  grep -qE '(^|[^[:alnum:]_.-])check\.sh([^[:alnum:]_.-]|\.([^[:alnum:]_-]|$)|$)' <<< "$statement" || continue
   branch_commit <<< "$statement"
   if [ -n "$found" ]; then
     ran=true
     break
   fi
 done < <(printf '%s\n' "$title"; awk '
-  function flush() { if (b != "") print b; b = "" }
+  function flush() { if (b != "" && !skip) print b; b = "" }
+  /^ ? ? ?(```|~~~)/ {
+    line = $0; sub(/^ */, "", line); c = substr(line, 1, 1); n = 0
+    while (substr(line, n + 1, 1) == c) n++
+    rest = substr(line, n + 1)
+    if (fc == "" && !(c == "`" && index(rest, "`"))) { flush(); skip = 0; fc = c; fn = n; next }
+    if (fc != "" && c == fc && n >= fn && rest ~ /^[[:space:]]*$/) { fc = ""; next }
+  }
+  fc != "" { print; next }
   /^[[:space:]]*$/ { flush(); next }
-  /^ ? ? ?([-*+]|[0-9]+[.)])[[:space:]]/ { flush() }
+  /^ ? ? ?##?#?#?#?#?([[:space:]]|$)/ || /^[[:space:]]*\|/ { flush(); skip = 0; print; next }
+  /^ ? ? ?[-*_=][[:space:]]*[-*_=][[:space:]]*[-*_=][-*_=[:space:]]*$/ { flush(); skip = 0; next }
+  /^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]/ {
+    flush(); skip = $0 ~ /^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+\[ \]/
+  }
+  b == "" && /^[^[:space:]]/ && !/^([-*+]|[0-9]+[.)])[[:space:]]/ { skip = 0 }
   { b = (b == "" ? $0 : b " " $0) }
   END { flush() }' <<< "$body")
 if ! $ran; then
