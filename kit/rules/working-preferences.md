@@ -2,7 +2,7 @@
 
 - Finish clear requests, and decide routine details yourself. Ask only when a gap
   changes the outcome, and keep doing independent work meanwhile.
-- Reuse an approval only within its scope. Ask for a new approval only with a
+- Carry forward an approval within its scope. Ask for a new approval only with a
   reviewable result ready.
 - Merge a pull request only on the owner's OK in the owner's own words, or when the
   repository's written merge rules allow that kind of change. Otherwise the owner
@@ -15,7 +15,7 @@
   Chinese. No stock phrases or repeated summaries.
 - Show a system, flow, comparison or plan first as a diagram or table. Offer one
   self-contained HTML page for a large result.
-- Validate in proportion to risk, and run the required checks. Skip tests that only
+- Validate in proportion to risk, and run the required checks. Avoid tests that merely
   mirror low-impact, reversible changes. Run checks again, or widen them, only for
   new changes, failures or open concerns.
 - Before you finish, make a simplification pass sized to the task. Remove only clear

@@ -1,8 +1,8 @@
 ## Codex model routing
 
 Codex uses these defaults when it delegates work, and Claude Code uses them for the
-model and effort it sends to Codex. User choices and project rules override this table.
-Codex does not call another provider to follow Claude routing.
+model and effort it sends to Codex. Explicit user choices and project requirements
+override this table. Codex does not call another provider to follow Claude routing.
 
 | Work | Model | Reasoning effort |
 | --- | --- | --- |
