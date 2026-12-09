@@ -96,6 +96,71 @@ is_ancestor() {
   esac
 }
 
+# Sets $found to the first commit named in stdin that HEAD holds and BASE does
+# not, or to nothing. It runs in this shell, so a Git error still exits 2.
+branch_commit() {
+  local word commit
+  found=
+  while IFS= read -r word; do
+    [[ $word =~ ^[0-9a-fA-F]{7,40}$ ]] || continue
+    commit=$(git rev-parse -q --verify "$word^{commit}" 2> /dev/null)
+    case $? in
+      0) ;;
+      1) continue ;;
+      *) echo "check-pr: cannot read the commit $word." >&2; exit 2 ;;
+    esac
+    if is_ancestor "$commit" "$head" && ! is_ancestor "$commit" "$base"; then
+      found=$commit
+      return
+    fi
+  done < <(grep -oE '[[:alnum:]]+')
+}
+
+# Every PR says which checks ran on which commit, so a reader can tell what
+# was tested. Both must be in one statement: the title, a paragraph, a list
+# item, a heading, a table row or a line of code. Each statement goes on one
+# line. An unchecked task item ("- [ ]") states no run, so it is left out.
+# A heading's commit does not carry to the lines under it: in "## Review of
+# COMMIT" that commit is the reviewed one, not the tested one.
+ran=false
+while IFS= read -r statement; do
+  grep -qE '(^|[^[:alnum:]_.-])check\.sh([^[:alnum:]_.-]|\.([^[:alnum:]_-]|$)|$)' <<< "$statement" || continue
+  branch_commit <<< "$statement"
+  if [ -n "$found" ]; then
+    ran=true
+    break
+  fi
+done < <(printf '%s\n' "$title"; awk '
+  function flush() { if (b != "" && !skip) print b; b = "" }
+  /^ ? ? ?(```|~~~)/ {
+    line = $0; sub(/^ */, "", line); c = substr(line, 1, 1); n = 0
+    while (substr(line, n + 1, 1) == c) n++
+    rest = substr(line, n + 1)
+    # Code indented under an unchecked task item belongs to that item.
+    if (fc == "" && !(c == "`" && index(rest, "`"))) {
+      flush(); if ($0 ~ /^[^[:space:]]/) skip = 0; fc = c; fn = n; next
+    }
+    if (fc != "" && c == fc && n >= fn && rest ~ /^[[:space:]]*$/) { fc = ""; next }
+  }
+  fc != "" { if (!skip) print; next }
+  /^[[:space:]]*$/ { flush(); next }
+  /^ ? ? ?##?#?#?#?#?([[:space:]]|$)/ { flush(); skip = 0; print; next }
+  # Any line with a pipe may be a table row, with or without outer pipes.
+  /\|/ { flush(); if ($0 ~ /^[^[:space:]]/) skip = 0; if (!skip) print; next }
+  /^ ? ? ?[-*_=][[:space:]]*[-*_=][[:space:]]*[-*_=][-*_=[:space:]]*$/ { flush(); skip = 0; next }
+  /^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]/ {
+    flush(); skip = $0 ~ /^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+\[ \]/
+  }
+  b == "" && /^[^[:space:]]/ && !/^([-*+]|[0-9]+[.)])[[:space:]]/ { skip = 0 }
+  { b = (b == "" ? $0 : b " " $0) }
+  END { flush() }' <<< "$body")
+if ! $ran; then
+  echo 'check-pr: the PR text does not say which checks ran on which commit. Write,'
+  echo '  for example, "check.sh passed on COMMIT", with a commit of this branch, in'
+  echo '  one sentence or list item.'
+  failed=1
+fi
+
 if $code; then
   # The section runs from a "## Review" or "## Independent review" heading to
   # the next heading of level 1 or 2, outside fenced code.
@@ -121,17 +186,8 @@ if $code; then
   grep -qiE 'runtime report(ed|s)[^[:alnum:]]+[[:alnum:]]' <<< "$section" ||
     missing+=('the reviewer model, as "The runtime reported MODEL."')
 
-  # A reviewed commit is one that HEAD holds and BASE does not.
-  reviewed=
-  while IFS= read -r word; do
-    [[ $word =~ ^[0-9a-fA-F]{7,40}$ ]] || continue
-    commit=$(git rev-parse -q --verify "$word^{commit}" 2> /dev/null) || continue
-    if is_ancestor "$commit" "$head" && ! is_ancestor "$commit" "$base"; then
-      reviewed=$commit
-      break
-    fi
-  done < <(grep -oE '[[:alnum:]]+' <<< "$section")
-  [ -n "$reviewed" ] || missing+=("the reviewed commit, one on this PR's branch")
+  branch_commit <<< "$section"
+  [ -n "$found" ] || missing+=("the reviewed commit, one on this PR's branch")
 
   # "No open findings", text after "open findings" that does not end in a
   # colon, or a later line that holds the list.

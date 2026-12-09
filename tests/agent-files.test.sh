@@ -1,6 +1,5 @@
 #!/bin/bash
-# Checks the files that agents load or follow: CLAUDE.md only imports AGENTS.md,
-# each kit skill is named for its folder, and the docs name only paths that exist.
+# Checks the files that agents load or follow. Each case says what it holds.
 set -u
 
 root=$(git rev-parse --show-toplevel)
@@ -16,6 +15,16 @@ if [ "$(grep -v '^[[:space:]]*$' CLAUDE.md)" = '@AGENTS.md' ]; then
   pass 'CLAUDE.md only imports AGENTS.md'
 else
   fail 'CLAUDE.md only imports AGENTS.md' 'put rules in AGENTS.md'
+fi
+
+# AGENTS.md loads into every session here, so each byte costs context. A new
+# rule goes into a check first; the budget makes a prose rule a visible choice.
+budget=600
+size=$(wc -c < AGENTS.md | tr -d ' ')
+if [ "$size" -le "$budget" ]; then
+  pass "AGENTS.md is at most $budget bytes"
+else
+  fail "AGENTS.md is at most $budget bytes" "it has $size; move a rule into a check, or raise the budget in this test"
 fi
 
 # kit/install.sh links each folder by its name into ~/.claude/skills and
