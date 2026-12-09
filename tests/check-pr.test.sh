@@ -72,36 +72,94 @@ first_id=$(git -C "$repo" rev-parse --short=12 code~1)
 full_id=$(git -C "$repo" rev-parse code)
 base_id=$(git -C "$repo" rev-parse --short=12 base)
 upper_id=$(printf '%s' "$head_id" | tr a-f A-F)
+text_id=$(git -C "$repo" rev-parse --short=12 text)
+md_id=$(git -C "$repo" rev-parse --short=12 kit-md)
 
 heading='## Review'
 reviewer='Codex reviewed it. The runtime reported gpt-6.2-astra.'
 findings='No open findings.'
 # A complete PR text for a code change that names commit $1.
 reviewed() {
-  printf 'Title\n\nRoadmap step 11.\n\n%s\n\n%s\n' "$heading" "$reviewer"
+  printf 'Title\n\nRoadmap step 11. check.sh passed on %s.\n\n%s\n\n%s\n' "$head_id" "$heading" "$reviewer"
   printf 'Reviewed commit: %s.\n\n%s\n' "$1" "$findings"
 }
+# PR text $1 with a line that names the checks and commit $2 of the branch.
+ran() { printf '%s\n\nscripts/check.sh passed on %s.\n' "$1" "$2"; }
 # Replaces each line equal to $1 with $2, where \n starts a new line.
 swap() { awk -v old="$1" -v new="$2" '$0 == old { print new; next } { print }'; }
 
 # The roadmap step.
 expect 'a text change with a roadmap step passes' 0 'PR text complete' text \
-  <<< $'Title\n\nRoadmap step 11: one line.'
-expect 'a step in the title counts' 0 '' text <<< $'Fix a line (step 11, K3)\n\nBody.'
+  < <(ran $'Title\n\nRoadmap step 11: one line.' "$text_id")
+expect 'a step in the title counts' 0 '' text < <(ran $'Fix a line (step 11, K3)\n\nBody.' "$text_id")
 expect 'a step in parentheses in the body does not count' 1 'names no roadmap step' text \
   <<< $'Fix wording\n\nAn example (step 11).'
-expect '"Roadmap step: N" counts' 0 '' text <<< $'Title\n\nRoadmap step: 10, the checks.'
-expect '"Roadmap: step N" counts' 0 '' text <<< $'Title\n\nRoadmap: step 10, the checks.'
+expect '"Roadmap step: N" counts' 0 '' text < <(ran $'Title\n\nRoadmap step: 10, the checks.' "$text_id")
+expect '"Roadmap: step N" counts' 0 '' text < <(ran $'Title\n\nRoadmap: step 10, the checks.' "$text_id")
 expect '"Roadmap" and a number is not a step' 1 'names no roadmap step' text \
   <<< $'Title\n\nRoadmap 2026 is long.'
 expect 'a ROADMAP.md line is not a roadmap step' 1 'names no roadmap step' text \
   <<< $'Title\n\n`ROADMAP.md` step 11 lists kit changes.'
 expect '"No roadmap step fits" counts' 0 '' text \
-  <<< $'Title\n\nNo roadmap step fits. This follows step 10.'
+  < <(ran $'Title\n\nNo roadmap step fits. This follows step 10.' "$text_id")
 expect 'a bare step number is not a roadmap step' 1 'names no roadmap step' text \
   <<< $'Title\n\nThis follows step 10.'
 expect 'a step in an HTML comment does not count' 1 'names no roadmap step' text \
   <<< $'Title\n\n<!-- Roadmap step 11. -->'
+
+# The checks and the commit they ran on.
+expect 'a text without the checks fails' 1 'which checks ran' text <<< $'Title\n\nRoadmap step 11.'
+expect 'checks without a commit fail' 1 'which checks ran' text \
+  <<< $'Title\n\nRoadmap step 11. scripts/check.sh passed.'
+expect 'a commit without the check name fails' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11. The checks passed on %s.\n' "$text_id")
+expect 'a commit of another branch does not count' 1 'which checks ran' text \
+  < <(ran $'Title\n\nRoadmap step 11.' "$head_id")
+expect 'a base commit does not count' 1 'which checks ran' text < <(ran $'Title\n\nRoadmap step 11.' "$base_id")
+expect 'the checks in an HTML comment do not count' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n<!-- check.sh passed on %s. -->\n' "$text_id")
+expect 'a statement in the title counts' 0 '' text \
+  < <(printf 'check.sh on %s\n\nRoadmap step 11.\n' "$text_id")
+expect 'merge-check.sh is not check.sh' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11. merge-check.sh passed on %s.\n' "$text_id")
+expect 'a statement over two lines of a paragraph counts' 0 '' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\nscripts/check.sh passed\non %s.\n' "$text_id")
+# shellcheck disable=SC2016 # The backquotes are Markdown, not a command.
+expect 'a list item counts' 0 '' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n- `scripts/check.sh` passed on %s.\n' "$text_id")
+expect 'the checks and the commit in two list items fail' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n- scripts/check.sh passed.\n- Commit %s.\n' "$text_id")
+expect 'check.sh.log is not check.sh' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11. Attached scripts/check.sh.log for %s.\n' "$text_id")
+expect 'a statement does not run into a heading' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\nscripts/check.sh passed.\n## Notes\nCommit %s.\n' "$text_id")
+expect 'a statement does not run into a rule line' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\nscripts/check.sh passed.\n***\nCommit %s.\n' "$text_id")
+expect 'table rows are apart' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n| scripts/check.sh | passed |\n| Commit | %s |\n' "$text_id")
+expect 'a table row counts' 0 '' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n| Check | Result |\n| --- | --- |\n| scripts/check.sh | passed on %s |\n' "$text_id")
+# shellcheck disable=SC2016 # The backquotes are Markdown, not a command.
+expect 'a statement does not run into code' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\nscripts/check.sh passed.\n```\n%s\n```\n' "$text_id")
+expect 'an unchecked task item does not count' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n- [ ] Run scripts/check.sh on %s.\n' "$text_id")
+expect 'a later paragraph of an unchecked task item does not count' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n- [ ] Before the merge:\n\n  scripts/check.sh passes on %s.\n' "$text_id")
+expect 'a checked task item counts' 0 '' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n- [ ] Ask for a review.\n- [x] Ran scripts/check.sh on %s.\n' "$text_id")
+expect 'a paragraph after an unchecked task item counts' 0 '' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n- [ ] Ask for a review.\n\nscripts/check.sh passed on %s.\n' "$text_id")
+expect 'a table without outer pipes keeps rows apart' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\nCheck | Result\n--- | ---\nscripts/check.sh | passed locally\nlint | passed on %s\n' "$text_id")
+# shellcheck disable=SC2016 # The backquotes are Markdown, not a command.
+expect 'code under an unchecked task item does not count' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n- [ ] Run before the merge:\n\n  ```sh\n  scripts/check.sh # on %s\n  ```\n' "$text_id")
+expect 'a commit in a heading does not carry to its list' 1 'which checks ran' text \
+  < <(printf 'Title\n\nRoadmap step 11.\n\n## Checks run on %s\n\n- scripts/check.sh passed.\n' "$text_id")
+expect 'a commit only in the review does not count' 1 'which checks ran' code \
+  < <(reviewed "$head_id" | swap "Roadmap step 11. check.sh passed on $head_id." \
+    'Roadmap step 11.\n\n## Testing\n\nscripts/check.sh passed.')
 
 # The review section.
 expect 'a code change with a full review passes' 0 'PR text complete' code < <(reviewed "$head_id")
@@ -207,12 +265,24 @@ expect 'a fence line with text after it does not end the section' 0 '' code \
   < <(reviewed "$head_id" | swap "$reviewer" "\`\`\`\\n\`\`\` x\\n## Other\\n\`\`\`\\n$reviewer")
 
 # What counts as code.
-expect 'a kit Markdown change is text' 0 '' kit-md <<< $'Title\n\nRoadmap step 11.'
+expect 'a kit Markdown change is text' 0 '' kit-md < <(ran $'Title\n\nRoadmap step 11.' "$md_id")
 for kind in kit-script kit-data kit-install deleted renamed-out renamed-in workflow claude githooks; do
   expect "$kind counts as code" 1 'a section headed' "$kind" <<< $'Title\n\nRoadmap step 11.'
 done
 
 # Errors.
+real_git=$(command -v git)
+mkdir -p "$scratch/bin"
+printf '#!/bin/sh\ncase "$*" in *feedfacefeed*) exit 128 ;; esac\nexec "%s" "$@"\n' "$real_git" > "$scratch/bin/git"
+chmod +x "$scratch/bin/git"
+printf 'Title\n\nRoadmap step 11. check.sh passed on feedfacefeed.\n' > "$scratch/pr.txt"
+out=$(cd "$repo" && PATH="$scratch/bin:$PATH" "$check" base text "$scratch/pr.txt" 2>&1)
+if [ $? -eq 2 ] && [[ $out == *'cannot read the commit'* ]]; then
+  echo 'ok - a Git error while reading a commit is an error'
+else
+  echo "not ok - a Git error while reading a commit is an error: $out"
+  failures=$((failures + 1))
+fi
 out=$(cd "$repo" && "$check" base code "$scratch/none.txt" 2>&1)
 if [ $? -eq 2 ] && [[ $out == *'cannot read'* ]]; then
   echo 'ok - an unreadable PR text file is an error'
