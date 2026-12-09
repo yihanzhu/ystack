@@ -10,14 +10,15 @@
 - Explicit user requests beat skill guidelines, within higher rules and tool
   permissions. When a skill blocks or redirects the work, link the file, quote the line,
   and say whether the limit is explicit or inferred.
-- Lead with the result. Follow ASD-STE100 strictly: short sentences, one idea in
-  each, active voice, common words, one term for each concept. Use the same style in
-  Chinese. No stock phrases or repeated summaries.
+- Write so the owner understands fast. Lead with the result. Follow these ASD-STE100
+  writing principles strictly: short sentences, one idea in each, active voice, common
+  words, one term for each concept. Use the same style in Chinese. No stock phrases or
+  repeated summaries.
 - Show a system, flow, comparison or plan first as a diagram or table. Offer one
   self-contained HTML page for a large result.
 - Validate in proportion to risk, and run the required checks. Avoid tests that merely
   mirror low-impact, reversible changes. Run checks again, or widen them, only for
   new changes, failures or open concerns.
 - Before you finish, make a simplification pass sized to the task. Remove only clear
-  redundancy. Never simplify away safety, security, tests, evidence, accepted scope
-  or explicit requirements.
+  redundancy. Keep required safety boundaries, security controls, tests, evidence,
+  accepted scope and explicit user requirements.

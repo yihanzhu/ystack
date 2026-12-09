@@ -13,9 +13,9 @@ override this table. Codex does not call another provider to follow Claude routi
 
 - Before dispatch, choose role, model and effort, and specify them explicitly. A role
   name does not select a model. Record the requested model and the model the runtime
-  reports. If it reports none, say so.
+  reports. If it reports none, say so instead of guessing.
 - Keep the chosen coder model for revisions. On a failure, diagnose, clarify the plan
-  or split the task; do not escalate the model automatically.
+  or split the task; do not escalate automatically.
 - Keep authors and independent reviewers separate. Astra does judgment. A reviewer does
   not write the fix.
   Summaries do not replace raw evidence, tests or acceptance gates.
