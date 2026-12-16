@@ -1,8 +1,7 @@
 ## Claude model routing
 
 Use these defaults when Claude Code delegates work (subagents, workflows). Explicit user
-choices and project requirements take precedence. Use Codex only as the Codex plugin
-section says.
+choices and project requirements win. Use Codex only as the Codex plugin section says.
 
 | Work | Model (alias) | Effort |
 | --- | --- | --- |
@@ -13,9 +12,9 @@ section says.
 | Extraction, classification, structured log summaries | Haiku 5.5 (`haiku`) | `low` |
 
 - Choose model and effort before dispatch and set them explicitly. Keep the chosen
-  coder model for revisions; diagnose a failure instead of escalating automatically.
+  coder model for revisions. Diagnose a failure; do not escalate automatically.
 - Keep authors and independent reviewers separate.
-- Use direct tools for hashes, counts, comparisons, and status queries. Do not create
+- Use direct tools for hashes, counts, comparisons and status queries. Do not create
   agents just to fill these tiers.
 
 ## Codex plugin
@@ -24,9 +23,9 @@ When the Codex plugin (`codex@openai-codex`) is installed, use Codex on your own
 initiative. The owner talks only to Claude.
 
 - Use Codex for an independent review of a non-trivial code change before you report it
-  done, for a second diagnosis when you are stuck, and for a large implementation task
+  done, for a second diagnosis when you are stuck, and for large implementation work
   that can run in parallel.
-- Do not use Codex for questions, small edits, or work you can finish quickly.
+- Do not use Codex for questions, small edits or quick work.
 - Send work through the `codex:codex-rescue` agent. Start each prompt with `--model` and
   `--effort` from one row of the routing table in codex.md; a kit hook checks this.
   Reviews and diagnosis are read-only.
