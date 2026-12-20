@@ -17,6 +17,8 @@ or a few small PRs. Each PR has one concern.
    the site's private repository cannot enforce a rule set. The owner merges every
    site PR, and the site's PR 290 closes unmerged.
 10. ystack's own layer pass: checks and written rules for this repo (#851 to #865).
+11. A second codebase: the kit needed six changes for the first two codebases
+    (#867, #868, #871 to #874) and none for the third.
 
 ## ystack merges
 
@@ -30,16 +32,6 @@ or a few small PRs. Each PR has one concern.
   the removal of the parked yshifu command can leave `kit/install.sh` and its tests.
 - After step 11, decide whether agents move to a GitHub token without
   Administration write. Until then they keep the current admin-capable `gh` token.
-
-## 11. A second codebase
-
-- Run the pass with the kit on a second codebase.
-- Done when the kit did not need to change to fit it.
-- First run: the kit needed two changes, for the target's own change route
-  (#867) and for writers that commit without a PR (#868). The pass on the next
-  codebase is the re-test.
-- Second run: the kit needed four more changes (#871, #872, #873, #874). The
-  pass on the next codebase is the re-test.
 
 ## Not planned
 
