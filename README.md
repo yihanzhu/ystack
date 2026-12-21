@@ -1,6 +1,7 @@
 # ystack
 
-The owner's kit, and a layer-by-layer pass over each codebase.
+The owner's software factory: the owner says what they want, and it keeps building.
+The factory is not built yet. Today this repo holds two of its parts.
 
 - **The kit** is what the owner carries to every codebase: working preferences,
   how work is split between models, and development skills.
