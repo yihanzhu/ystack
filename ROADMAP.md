@@ -23,19 +23,21 @@ or a few small PRs. Each PR has one concern.
 
 ## Next
 
-Steps 13 to 17 fit in the limit of 10 PRs in `NORTH_STAR.md`.
+ystack comes first: steps 13 to 15 finish its parts. Step 16 uses them. Steps 13 to 16
+fit in the limit of 10 PRs in `NORTH_STAR.md`.
 
-13. First product: the owner says what they want. Its stack decides the template.
-14. Merge gate: code that is already merged reads the checks and the reviewer's
+13. Merge gate: code that is already merged reads the checks and the reviewer's
     result, and the forge merges. A test shows that the agents' access cannot change
     or bypass the gate, or forge a review result. The merge section of
     `kit/skills/ystack-layer-pass` says which rules hold in a factory codebase.
-15. New-project template for that stack: the checks and the merge gate are there from
-    the first commit.
-16. Spec, stop rules and report.
-17. Build the first version of the product with existing tools. Try Claude Code
-    Projects first for the work without the owner, and Codex for the review.
-18. Website copy for the new purpose, after the first version works. Until then the
+14. Spec, stop rules and report.
+15. New-project template: the checks and the merge gate are there from the first
+    commit. Before this step, the owner says what the first product is, because its
+    stack decides the template.
+16. Build the first version of that product with existing tools. This is the test of
+    the factory. Try Claude Code Projects first for the work without the owner, and
+    Codex for the review.
+17. Website copy for the new purpose, after the first version works. Until then the
     site describes north star E.
 
 ## ystack merges
@@ -48,10 +50,10 @@ Steps 13 to 17 fit in the limit of 10 PRs in `NORTH_STAR.md`.
 
 - Confirm that every machine with the kit ran `kit/install.sh` after #846. Then
   the removal of the parked yshifu command can leave `kit/install.sh` and its tests.
-- With step 13, set the monthly spending limit, the accounts that the factory may use,
+- Before step 15, set the monthly spending limit, the accounts that the factory may use,
   and whether product code is public. Private code needs a paid GitHub plan, because
   a free one cannot enforce the merge gate there.
-- If the test in step 14 fails, give agents a GitHub token without Administration
+- If the test in step 13 fails, give agents a GitHub token without Administration
   write. Until then they keep the current admin-capable `gh` token.
 
 ## Not planned
@@ -59,5 +61,5 @@ Steps 13 to 17 fit in the limit of 10 PRs in `NORTH_STAR.md`.
 - Adapters for other agent harnesses, Git forges or CI systems.
 - Portability, sandbox and execution-environment proofs.
 - Automating the layer pass.
-- A separate agent identity on GitHub (P2), unless the test in step 14 shows a need
+- A separate agent identity on GitHub (P2), unless the test in step 13 shows a need
   for it. Text that agents write on GitHub shows as the owner's account.
