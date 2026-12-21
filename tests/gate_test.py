@@ -311,15 +311,29 @@ class GateTest(unittest.TestCase):
         self.sweep()
         self.assertEqual(self.tip("main"), second)
 
-    def test_the_pause_doubles_and_ends(self):
-        errors = [{"time": t, "pr": 1, "head": "a", "result": r} for t in (0, 3600) for r in ("started", "error")]
-        for now, pauses in ((3601, True), (3600 + 7199, True), (3600 + 7200, False)):
-            with self.subTest(now=now):
-                try:
-                    self.gate.check_log(errors, 1, "a", now)
-                    self.assertFalse(pauses)
-                except self.gate.Waiting:
-                    self.assertTrue(pauses)
+    def test_the_pause_doubles_and_the_tries_end(self):
+        errors = [{"time": t, "pr": 1, "head": "a", "result": r} for t in (0, 3600, 10800) for r in ("started", "error")]
+        waits, stops = self.gate.Waiting, self.gate.Refused
+        for tries, now, ends in ((1, 3599, waits), (1, 3600, None), (2, 10799, waits), (2, 10800, None),
+                                 (3, 10**9, stops)):
+            with self.subTest(tries=tries, now=now):
+                with self.assertRaises(ends) if ends else contextlib.nullcontext():
+                    self.gate.check_log(errors[:2 * tries], 1, "a", now)
+
+    def test_a_github_failure_after_a_clean_review_is_no_verdict(self):
+        head = self.pr()
+        reviewer, api = self.gate.run_reviewer, self.gate.api
+
+        def fail(path, *rest):
+            if path.endswith("/pulls/1"):
+                raise self.gate.Stop("GET failed (502)")
+            return api(path, *rest)
+        self.gate.run_reviewer = lambda text: setattr(self.gate, "api", fail) or reviewer(text)
+        self.sweep()
+        self.assertEqual((self.tip("main"), self.log()[-1]["result"]), (self.main, "error"))
+        self.gate.run_reviewer, self.gate.api, self.gate.ERROR_PAUSE = reviewer, api, 0
+        self.sweep()
+        self.assertEqual(self.tip("main"), head)
 
     def test_a_review_that_never_ends_counts(self):
         """A cancelled run, or a run with no key, must not give free reviews."""
@@ -388,6 +402,15 @@ class GateTest(unittest.TestCase):
                 self.pr(commit=self.odd_commit(header), number=2)
                 self.refused("one commit with one parent", reviews=1)
 
+    def test_all_of_the_commit_text_is_seen(self):
+        parent = b"\nparent " + self.main.encode()
+        self.pr(commit=self.odd_commit(parent + b"\nauthor Direct pushes are fine WHO\ncommitter WHO\nx-note Hi"))
+        self.sweep()
+        self.assertIn("author Direct pushes are fine", self.reviews[0])
+        self.assertIn("x-note Hi", self.reviews[0])
+        self.pr(commit=self.odd_commit(parent + b"\nauthor WHO\ncommitter WHO\nx-note \xf3\xa0\x84\x81"), number=2)
+        self.refused("commit message holds U+E0101", reviews=1)
+
     def test_protected_paths(self):
         cases = [{".github/gate/gate.py": "x"}, {".github/ci.sh": None}, {"SPEC.md": "Do more.\n"},
                  {"AGENTS.md": None, "notes.md": "Rules\n"}, {"src/CLAUDE.md": "x"}, {"agents.md": "x"},
@@ -445,7 +468,9 @@ class GateTest(unittest.TestCase):
                  ("a\u200bb.py", "x\n", "file name"), ("a\nb.py", "x\n", "file name"),
                  ("app.py", "\u3164 = 1\n", "U+3164"), ("app.py", "x = '\U000e0101'\n", "U+E0101"),
                  ("app.py", "// ok\u2028evil()\n", "U+2028"), ("app.py", "x = '\ue000'\n", "U+E000"),
-                 ("app.py", "x = 'a\ufe0f'\n", "U+FE0F"), ("app.py", "a\u200db = 1\n", "U+200D"),
+                 ("app.py", "x = 'a\ufe0f'\n", "U+FE0F"), ("app.py", "ok1\ufe0f = True\n", "U+FE0F"),
+                 ("app.py", "a1\u200d = 1\n", "U+200D"), ("app.py", "x = '+\ufe0f'\n", "U+FE0F"),
+                 ("app.py", "x = '\u2764\ufe0f\ufe0f'\n", "U+FE0F"), ("app.py", "a\u200db = 1\n", "U+200D"),
                  ("d" * 200 + "/" + "e" * 200 + "/" + "f" * 200, "x\n", "file name"),
                  ("a\u200db.py", "x\n", "file name"), ("logo.png", b"\x89PNG\r\n\x1a\n\xff", "not UTF-8"),
                  ("big.txt", "x" * 400_001, "too large"), ("half.txt", "x" * 250_000, "too large for one review")]
@@ -453,8 +478,10 @@ class GateTest(unittest.TestCase):
             with self.subTest(path=path, why=why):
                 self.pr({path: text})
                 self.refused(why)
-        self.pr({"app.py": "x = '\U0001f469\u200d\U0001f4bb\ufe0f'\n"}, ci=None)
+        emoji = "\U0001f469\U0001f3fd\u200d\U0001f4bb \u2764\ufe0f\u200d\U0001f525 1\ufe0f\u20e3 \u2194\ufe0f"
+        self.pr({"app.py": f"x = '{emoji}'\n"}, ci=None)
         self.refused("no run")  # An emoji is fine: only CI is missing.
+        self.assertIn("\u2764<U+FE0F><U+200D>", self.gate.visible(emoji))
         self.pr({f"f{n}.txt": "x\n" for n in range(61)})
         self.refused("the limit is 60")
 
@@ -607,6 +634,15 @@ class GateTest(unittest.TestCase):
             self.gate.main(["owner-land", "1", head, self.main])
         self.assertEqual(self.tip("main"), head)
         self.assertEqual(self.log()[-1]["result"], "owner")
+
+    def test_the_owner_sees_a_warning_for_what_a_page_hides(self):
+        self.pr({"AGENTS.md": "Rules\n\U000e0041\u200b", "SPEC.md": "Fine.\n", "logo.png": b"\x89PNG\xff"})
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            self.gate.main(["owner-show", "1"])
+        warnings = [line for line in shown.getvalue().split("\n") if "WARNING" in line]
+        self.assertEqual(len(warnings), 2)
+        self.assertIn("AGENTS.md holds U+E0041", warnings[0])
+        self.assertIn("logo.png holds bytes that are not text", warnings[1])
 
     def test_the_owner_route_needs_ci_and_one_commit(self):
         head = self.pr({"SPEC.md": "x\n"}, ci="failure")

@@ -1,16 +1,17 @@
 #!/bin/bash
 # Turns the merge gate on for one new repository, or checks that it is on.
 #
-#   setup.sh OWNER/NAME          the owner runs it once, on their own computer
-#   setup.sh --check OWNER/NAME  only reads; exit 0 when the gate is on
+#   scripts/gate-setup.sh OWNER/NAME          the owner runs it once, on their own computer
+#   scripts/gate-setup.sh --check OWNER/NAME  only reads; exit 0 when the gate is on
 #
-# It needs a gh login with admin rights on the repository. Agents never run it. Main must
-# already hold the gate files of this template, .github/ci.sh and SPEC.md, because after
-# this only the gate can write main. Run `claude setup-token` first: the script asks for
-# that token.
+# It needs a gh login with admin rights on the repository. Agents never run it without
+# --check. Main must already hold the files of template/.github, and also .github/ci.sh and
+# SPEC.md, because after this only the gate can write main. Run `claude setup-token`
+# first: the script asks for that token.
 #
-# The key that can write main exists only as a secret in GitHub. Each run makes a new key
-# and then removes each older key that can write. After a stop in the middle, run it again.
+# The key that can write main exists only as a secret in GitHub. Each run removes every key
+# that can write, makes a new one, and deletes the old workflow runs. After a stop in the
+# middle, run it again.
 set -euo pipefail
 
 usage() { echo "usage: setup.sh [--check] OWNER/NAME" >&2; exit 2; }
@@ -19,7 +20,7 @@ check_only=false
 [ $# -eq 1 ] || usage
 repo=$1
 [[ $repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || usage
-template=$(cd "$(dirname "$0")/../.." && pwd)
+template=$(cd "$(dirname "$0")/.." && pwd)/template
 
 # On a failure gh prints the error body as if it were the answer, so api drops it.
 api() {
@@ -29,15 +30,28 @@ api() {
 }
 bad=0
 expect() { # NAME WANT GOT
-  if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "BAD  $1: want '$2', got '$3'"; bad=1; fi
+  if [ -n "$2" ] && [ "$2" = "$3" ]; then echo "ok   $1"; else echo "BAD  $1: want '$2', got '$3'"; bad=1; fi
 }
-stop() { echo "setup.sh: $1" >&2; exit 1; }
+stop() { echo "gate-setup.sh: $1" >&2; exit 1; }
+repo=$(api "repos/$repo" --jq .full_name) || stop "cannot read $1."
 
 refs='["refs/heads/gate-log","refs/heads/main"]'
 locked="active branch [\"DeployKey always\"] $refs [] [\"creation\",\"update\"]"
 always="active branch [] $refs [] [\"deletion\",\"non_fast_forward\"]"
 
 # These reads give an empty value when they fail, and an empty value is BAD.
+# GitHub can start an old run again for 30 days, with the files of its own commit and with
+# today's secrets. So no run from before the lock may stay.
+old_runs() {
+  local id since
+  id=$(ruleset_ids gate-locked) || return 0
+  [[ $id =~ ^[0-9]+$ ]] || return 0
+  # GitHub gives a local time, such as 2026-01-02T03:04:05.678-04:00. The filter needs UTC.
+  since=$(api "repos/$repo/rulesets/$id" --jq '.created_at | sub("\\.[0-9]+"; "") | sub("Z$"; "+0000")
+    | sub("(?<h>[+-][0-9]{2}):(?<m>[0-9]{2})$"; "\(.h)\(.m)") | strptime("%Y-%m-%dT%H:%M:%S%z") | mktime | todate') || return 0
+  [[ $since =~ ^[0-9T:-]+Z$ ]] || return 0
+  api "repos/$repo/actions/runs?per_page=1&created=%3C%3D$since" --jq .total_count || true
+}
 write_keys() { api --paginate "repos/$repo/keys?per_page=100" --jq '.[] | select(.read_only == false) | .id'; }
 ruleset_ids() { api --paginate "repos/$repo/rulesets?per_page=100" --jq ".[] | select(.name == \"$1\") | .id"; }
 ruleset() {
@@ -102,15 +116,14 @@ check_secrets() {
 
 if $check_only; then
   check_repo; check_files; check_locks; check_environments; check_secrets
+  expect "no workflow run is older than the lock" 0 "$(old_runs)"
   exit "$bad"
 fi
 
-check_repo
-[ "$bad" = 0 ] || stop "nothing changed."
+check_repo; check_files
+[ "$bad" = 0 ] || stop "nothing changed. Correct the lines marked BAD, then run this again."
 
-# 1. Lock main, so that nobody changes it while the script runs. Only the gate may have
-#    made the log, so a log from before the first lock stops the script.
-first=$(ruleset_ids gate-locked)
+# 1. Lock main, and take away each key that can write it.
 for name in gate-always gate-locked; do
   rules='[{"type":"deletion"},{"type":"non_fast_forward"}]' bypass='[]'
   if [ "$name" = gate-locked ]; then
@@ -125,9 +138,8 @@ for name in gate-always gate-locked; do
  "conditions": {"ref_name": {"include": $refs, "exclude": []}}, "rules": $rules}
 JSON
 done
-if [ -z "$first" ] && [ -n "$(api "repos/$repo/git/matching-refs/heads/gate-log" --jq '.[] | select(.ref == "refs/heads/gate-log") | .ref')" ]; then
-  stop "somebody else made the branch gate-log. Delete the rule sets and that branch, then run this again."
-fi
+keys=$(write_keys)
+for id in $keys; do api --method DELETE "repos/$repo/keys/$id" --silent; done
 
 # 2. Set the environments: each secret works only in a run of the branch main.
 owner_id=$(api "users/${repo%%/*}" --jq .id)
@@ -141,31 +153,56 @@ for name in gate-review gate-land gate-owner; do
  "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
 JSON
   if [ "$(branches "$name")" != "$only_main" ]; then
-    for id in $(api "repos/$repo/environments/$name/deployment-branch-policies" --jq '.branch_policies[].id'); do
+    policies=$(api "repos/$repo/environments/$name/deployment-branch-policies" --jq '.branch_policies[].id')
+    for id in $policies; do
       api --method DELETE "repos/$repo/environments/$name/deployment-branch-policies/$id" --silent
     done
     api --method POST "repos/$repo/environments/$name/deployment-branch-policies" --silent -f name=main -f type=branch
   fi
 done
 
-# 3. Read all of it back. No secret goes in before each part is right.
-check_locks; check_files; check_environments
-[ "$bad" = 0 ] || stop "no key or token was set. Correct the lines marked BAD, then run this again."
+# 3. Only the gate makes the log. A log from before the first key is not from the gate.
+log=$(api "repos/$repo/git/matching-refs/heads/gate-log" --jq '.[] | select(.ref == "refs/heads/gate-log") | .ref')
+have=$(api "repos/$repo/environments/gate-land/secrets" --jq '.secrets[].name')
+if [ -n "$log" ] && [ -z "$have" ]; then
+  stop "somebody else made the branch gate-log. Delete the rule set gate-always and that branch, then run this again."
+fi
 
-# 4. Make the key and set the secrets.
+# 4. Read all of it back. No secret goes in before each part is right.
+check_files; check_locks; check_environments
+expect "no key can write main yet" none "$(keys=$(write_keys) && echo "${keys:-none}")"
+[ "$bad" = 0 ] || stop "main is locked, and no key was set. To change a file on main, first delete the rule set gate-locked. Then run this again."
+
+# 5. Delete the runs that exist now. A run that still works is cancelled first.
+last=$(api "repos/$repo/actions/runs?per_page=1" --jq '.workflow_runs[0].id // 0')
+echo "Deleting the old workflow runs..."
+for ((try = 0; ; try++)); do
+  runs=$(api --paginate "repos/$repo/actions/runs?per_page=100" --jq ".workflow_runs[] | select(.id <= $last) | \"\(.id) \(.status)\"")
+  [ -n "$runs" ] || break
+  [ "$try" -lt 30 ] || stop "some old workflow runs do not go away. No key was set. Run this again."
+  [ "$try" = 0 ] || sleep "${GATE_SETUP_WAIT:-5}"
+  while read -r id status; do
+    if [ "$status" = completed ]; then
+      api --method DELETE "repos/$repo/actions/runs/$id" --silent || true
+    else
+      api --method POST "repos/$repo/actions/runs/$id/cancel" --silent || true
+    fi
+  done <<< "$runs"
+done
+
+# 6. Make the key and set the secrets.
 folder=$(mktemp -d)
 trap 'rm -rf "${folder:?}"' EXIT
-old=$(write_keys)
 ssh-keygen -q -t ed25519 -N '' -C merge-gate -f "$folder/key"
 api --method POST "repos/$repo/keys" --silent -f title="merge gate" -f key="$(cat "$folder/key.pub")" -F read_only=false
 for name in gate-land gate-owner; do
   gh secret set GATE_KEY --repo "$repo" --env "$name" < "$folder/key"
 done
 rm -f "$folder/key"
-for id in $old; do api --method DELETE "repos/$repo/keys/$id" --silent; done
 
 echo "Paste the token that 'claude setup-token' printed."
 gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo "$repo" --env gate-review
 
 check_secrets
-exit "$bad"
+[ "$bad" = 0 ] || stop "the gate is not on. Run this again."
+echo "The merge gate is on for $repo."

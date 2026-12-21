@@ -28,7 +28,7 @@ limits that a header does not show.
 | `scripts/gh-read.sh` | Reads an issue or PR, and hides text from accounts other than the owner's. Titles show for every item, as data. |
 | `.githooks/` | Scans each commit and its message, scans and checks each push, and refreshes an installed kit after a pull that merges or fast-forwards in the main checkout. They run only after `git config core.hooksPath .githooks`. |
 | `.github/workflows/ci.yml` | The `ci` check that the `ystack-main-gate` ruleset requires for `main`. A PR can change this file, so the owner reads workflow changes closely. |
-| `template/.github/` | The merge gate and the CI of a new codebase. The owner runs `gate/setup.sh` once for each codebase. ystack itself does not use this gate. |
+| `template/.github/` | The merge gate and the CI of a new codebase. The owner runs `scripts/gate-setup.sh` once for each codebase, and only from this repo: an agent can change a copy in the codebase. ystack itself does not use this gate. |
 
 Claude Code runs the `.claude/hooks/` scripts only in sessions opened in a ystack
 checkout, and runs them from the owner's main checkout. A merged change to a hook
