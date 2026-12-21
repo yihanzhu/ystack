@@ -46,10 +46,30 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/gate/gate.py pick
 
-  # Holds the reviewer's token, and no key that can write.
-  review:
+  # Writes a line in the log before the gate pays for a review. So each review counts,
+  # also when somebody cancels the run, and no review starts when the key does not work.
+  claim:
     needs: pick
     if: needs.pick.outputs.pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: gate-land
+      deployment: false
+    permissions: {}
+    steps:
+      - *get_gate
+      - name: Write that a review starts
+        env:
+          GATE_KEY: ${{ secrets.GATE_KEY }}
+          PR: ${{ needs.pick.outputs.pr }}
+          HEAD: ${{ needs.pick.outputs.head }}
+          BASE: ${{ needs.pick.outputs.base }}
+        run: python3 -I .github/gate/gate.py claim "$PR" "$HEAD" "$BASE"
+
+  # Holds the reviewer's token, and no key that can write.
+  review:
+    needs: [pick, claim]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
@@ -78,11 +98,11 @@ jobs:
           BASE: ${{ needs.pick.outputs.base }}
         run: CLAUDE_BIN="$RUNNER_TEMP/claude" python3 -I .github/gate/gate.py review "$PR" "$HEAD" "$BASE"
 
-  # Holds the only key that can write main. It runs also when the review failed or was
-  # cancelled, and then records that.
+  # Records the result, and moves main when it is clean. It runs also when the review
+  # failed or was cancelled.
   land:
-    needs: [pick, review]
-    if: always() && needs.pick.outputs.pr != ''
+    needs: [pick, claim, review]
+    if: always() && needs.claim.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:

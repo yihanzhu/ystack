@@ -1,6 +1,7 @@
 """The merge gate of a factory codebase. It decides each merge into main.
 
   gate.py pick                     finds the oldest open PR that is ready for a review
+  gate.py claim PR HEAD BASE       writes in the log that a review starts
   gate.py review PR HEAD BASE      runs the reviewer, which has no tools
   gate.py land PR HEAD BASE        records the result, and moves main when it is clean
   gate.py owner-show PR            shows a change that needs the owner
@@ -36,7 +37,8 @@ MODEL = "claude-opus-5-6"
 PROTECTED_NAMES = {
     ".github", ".gitattributes", ".gitmodules", ".githooks", ".claude", "claude.md",
     "claude.local.md", "agents.md", "agents.override.md", ".agents", ".codex", ".mcp.json",
-    ".cursor", ".cursorrules", ".gemini", "gemini.md",
+    ".cursor", ".cursorrules", ".windsurfrules", ".clinerules", ".gemini", "gemini.md",
+    ".vscode", ".devcontainer", ".husky", ".envrc",
 }
 PROTECTED_PATHS = {"spec.md"}
 
@@ -45,7 +47,8 @@ MAX_INPUT_BYTES = 400_000  # The reviewer sees all of a change, or the gate refu
 MAX_BLOCKED = 3  # An item is stuck after three failed attempts.
 MAX_REVIEWS_PER_DAY = 40
 MAX_REASONS = 2000  # Characters of a review that the log keeps.
-ERROR_PAUSE = 3600  # Seconds before the next try, after the reviewer failed on a commit.
+ERROR_PAUSE = 3600  # Seconds before the next try, after a review of a commit did not end.
+MAX_VERDICT = 60_000  # Characters. A job cannot start with a much longer value.
 
 HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 
@@ -106,7 +109,7 @@ def api(path, method="GET", body=None):
         try:
             with urllib.request.urlopen(request, timeout=30) as answer:
                 return json.load(answer)
-        except (urllib.error.URLError, TimeoutError) as e:
+        except (OSError, ValueError) as e:
             code = getattr(e, "code", 0)
             if method != "GET" or attempt == 2 or 400 <= code < 500:
                 raise Stop(f"{method} {path.split('?')[0]} failed ({code or 'no answer'})") from e
@@ -158,9 +161,12 @@ def check_own_version():
 
 
 def commit_parts(sha):
+    """Reads the parent only where git reads it. A "parent" line further down is a trick."""
     header, _, message = git("cat-file", "commit", sha).partition(b"\n\n")
-    parents = [line[7:].decode() for line in header.split(b"\n") if line.startswith(b"parent ")]
-    return parents, message.decode("utf-8", "backslashreplace")
+    found = re.match(rb"tree [0-9a-f]{40}\nparent ([0-9a-f]{40})\nauthor ", header)
+    if not found or header.count(b"\nparent ") != 1:
+        raise Refused("the PR must be one commit with one parent")
+    return found[1].decode(), message.decode("utf-8", "backslashreplace")
 
 
 def is_protected(path):
@@ -168,15 +174,23 @@ def is_protected(path):
     return path in PROTECTED_PATHS or any(part in PROTECTED_NAMES for part in path.split("/"))
 
 
-# Letters that show as blank, and variation selectors: both can carry hidden code or data.
-BLANK = re.compile("[\u115f\u1160\u3164\uffa0\ufe00-\ufe0e\U000e0100-\U000e01ef]")
+# These show as blank or not at all, but their category says "letter", "mark" or "symbol".
+BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uffa0"
+                   "\ufe00-\ufe0e\U000e0100-\U000e01ef]")
 
 
-def odd_character(text, allowed="\n\t\r\u200d"):
-    """Finds a character that a reader does not see. U+200D joins emoji, so text may hold it."""
+def odd_character(text, allowed=""):
+    """Finds a character that a reader does not see: it can hide code, data or an order."""
+    last = ""
     for c in text:
-        if c not in allowed and (BLANK.match(c) or unicodedata.category(c) in ("Cf", "Cc", "Zl", "Zp")):
+        # In an emoji, U+200D and U+FE0F join its parts.
+        emoji = c in "\u200d\ufe0f" and last and (
+            unicodedata.category(last) in ("So", "Sk", "Sm") or last in "\ufe0f#*0123456789\u203c\u2049")
+        if c not in allowed and not (emoji and allowed) and (
+                BLANK.match(c) or c == "\ufe0f"
+                or unicodedata.category(c) in ("Cf", "Cc", "Zl", "Zp", "Co", "Cn", "Cs")):
             return f"U+{ord(c):04X}"
+        last = c
     return None
 
 
@@ -205,8 +219,8 @@ def check_files(files):
         raise Refused(f"the change has {len(files)} files; the limit is {MAX_FILES}")
     for f in files:
         path = f["path"]
-        if odd_character(path, allowed=""):
-            raise Refused("a file name holds a character that a reader does not see")
+        if odd_character(path) or len(path.encode()) > 500:
+            raise Refused("a file name is too long, or holds a character that a reader does not see")
         if is_protected(path):
             raise Refused(f"it changes {path}, and only the owner changes that file")
         if f["status"] == "D":
@@ -220,17 +234,15 @@ def check_files(files):
             f["text"] = git("cat-file", "blob", f["blob"]).decode("utf-8")
         except UnicodeDecodeError:
             raise Refused(f"{path} is not UTF-8 text, so the reviewer cannot see it") from None
-        odd = odd_character(f["text"])
+        odd = odd_character(f["text"], allowed="\n\t\r")
         if odd:
             raise Refused(f"{path} holds {odd}, a character that a reader does not see")
 
 
 def check_shape(head, main):
     """One commit on top of main: the diff then shows all that main gets."""
-    parents, message = commit_parts(head)
-    if len(parents) != 1:
-        raise Refused("the PR must be one commit with one parent")
-    if parents[0] != main:
+    parent, message = commit_parts(head)
+    if parent != main:
         raise Waiting("the PR must be one commit on top of the current main; rebase it")
     return message
 
@@ -278,17 +290,20 @@ def read_log(refs):
 
 
 def check_log(log, number, head, now):
-    """Each commit gets one review, and each PR a small number of them."""
-    failed = [e["time"] for e in log if e["result"] == "error" and e["head"] == head]
-    # Other PRs go on. The pause doubles, so that one commit cannot use up the reviewer.
-    if failed and now - failed[-1] < ERROR_PAUSE * 2 ** min(len(failed) - 1, 4):
-        raise Waiting("the reviewer could not finish; the gate tries again later")
-    reviews = [e for e in log if e["result"] in ("clean", "blocked")]
-    if any(e["head"] == head for e in reviews):
+    """Each commit gets one review that ends, and each PR a small number of them."""
+    ended = {e["result"] for e in log if e["head"] == head}
+    if "blocked" in ended:
         raise Refused("the review found problems in this commit")
-    if sum(e["pr"] == number and e["result"] == "blocked" for e in reviews) >= MAX_BLOCKED:
+    if ended & {"late", "clean", "owner"}:
+        raise Refused("the PR or main changed during the review; push a new commit")
+    # The gate also counts reviews that a cancelled run or a failed reviewer never ended.
+    # Other PRs go on. The pause doubles, so that one commit cannot use up the reviewer.
+    starts = [e["time"] for e in log if e["result"] == "started" and e["head"] == head]
+    if starts and now - starts[-1] < ERROR_PAUSE * 2 ** min(len(starts) - 1, 4):
+        raise Waiting("the last review did not end; the gate tries again later")
+    if sum(e["pr"] == number and e["result"] == "blocked" for e in log) >= MAX_BLOCKED:
         raise Refused(f"the PR is stuck: {MAX_BLOCKED} reviews found problems")
-    if sum(now - e["time"] < 86400 for e in reviews) >= MAX_REVIEWS_PER_DAY:
+    if sum(e["result"] == "started" and now - e["time"] < 86400 for e in log) >= MAX_REVIEWS_PER_DAY:
         raise Waiting("the gate used its reviews for today")
 
 
@@ -316,13 +331,15 @@ def push(*refspecs):
         git("push", "--atomic", "--quiet", PUSH_URL, *refspecs, env={"GIT_SSH_COMMAND": ssh})
 
 
-def record(entry, head=None):
-    """Writes the entry, and moves main in the same push when there is a head."""
+def record(number, head, base, result, reasons=(), move_main=False):
+    """Writes a line in the log. It moves main in the same push, so both happen or none."""
+    entry = {"time": int(time.time()), "pr": number, "head": head, "base": base,
+             "result": result, "reasons": "\n".join(reasons)[:MAX_REASONS]}
     for attempt in range(3):
         refs = remote_refs()
         if LOG in refs:
             fetch(refs[LOG])
-        specs = [f"{log_commit(refs, entry)}:{LOG}"] + ([f"{head}:{MAIN}"] if head else [])
+        specs = [f"{log_commit(refs, entry)}:{LOG}"] + ([f"{head}:{MAIN}"] if move_main else [])
         try:
             return push(*specs)
         except Stop:
@@ -379,7 +396,9 @@ def run_reviewer(text):
             input=text.encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=home,
             timeout=1200, check=False,
             env={**keep, "HOME": home, "DISABLE_AUTOUPDATER": "1",
-                 "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
+                 "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                 # Without this, the CLI reads each local file that the change names with "@".
+                 "CLAUDE_CODE_DISABLE_ATTACHMENTS": "1"})
     try:
         answer = json.loads(done.stdout)
     except ValueError:
@@ -421,7 +440,7 @@ def report(head, state, text):
     """Puts the state on the commit, only when it changed. A failure here changes no merge."""
     text = plain(text).replace("\n", " ")[:140]
     try:
-        old = api(f"/repos/{REPO}/commits/{head}/status")
+        old = api(f"/repos/{REPO}/commits/{head}/status?per_page=100")
         if not any(s["context"] == "gate" and s["description"] == text for s in old.get("statuses", [])):
             api(f"/repos/{REPO}/statuses/{head}", "POST",
                 {"state": state, "context": "gate", "description": text})
@@ -466,18 +485,26 @@ def pick():
         try:
             head, _, _ = free_checks(pr, main)
             check_log(log, pr["number"], head, time.time())
-        except Stop as e:
-            say(f"PR {pr['number']}: the gate cannot read it: {e}")
-            continue
         except (Refused, Waiting) as e:
             say(f"PR {pr['number']}: {e}")
             if (pr["head"].get("repo") or {}).get("full_name") == REPO:
                 report(pr["head"]["sha"], "pending" if isinstance(e, Waiting) else "failure", str(e))
             continue
+        except Exception as e:  # One PR that breaks the gate must not stop the others.
+            say(f"PR {pr.get('number')}: the gate cannot read it: {type(e).__name__}: {e}")
+            continue
         say(f"PR {pr['number']}: ready for a review of {head}")
         report(head, "pending", "The review runs.")
         return output(pr=str(pr["number"]), head=head, base=main)
     say("no PR is ready for a review")
+
+
+def claim(number, head, base):
+    """Runs before the review. When the log cannot take a line, no review starts."""
+    if check_own_version()[MAIN] != base:
+        raise Stop("main moved")
+    fetch(head, depth=2)
+    record(number, head, base, "started")
 
 
 def review(number, head, base):
@@ -487,21 +514,15 @@ def review(number, head, base):
     message = check_shape(head, base)
     files = read_files(base, head)
     check_files(files)
-    verdict = run_reviewer(review_input(number, head, base, files, message))
+    verdict = json.dumps(run_reviewer(review_input(number, head, base, files, message)))
+    if len(verdict) > MAX_VERDICT:
+        raise Stop("the answer is too long")
     say(f"PR {number}: the reviewer answered")
     output(verdict=verdict)
 
 
-def finish(number, head, base, result, reasons):
-    entry = {"time": int(time.time()), "pr": number, "head": head, "base": base,
-             "result": result, "reasons": "\n".join(reasons)[:MAX_REASONS]}
-    record(entry, head if result in ("clean", "owner") else None)
-    say(f"PR {number}: {result}")
-    if result not in ("clean", "owner"):
-        report(head, "failure" if result == "blocked" else "error",
-               "The review found problems. A comment lists them." if result == "blocked"
-               else "The reviewer could not finish.")
-        return comment(number, head, reasons)
+def move_main(number, head, base, result):
+    record(number, head, base, result, move_main=True)
     for _ in range(10):
         if api(f"/repos/{REPO}/pulls/{number}").get("merged"):
             return say(f"PR {number} is merged as {head}")
@@ -537,9 +558,19 @@ def land(number, head, base):
     if result == "clean":
         try:
             live_checks(number, head, base)
-        except (Refused, Waiting) as e:
-            return say(f"PR {number}: the review is clean, but {e}. The next run looks again.")
-    finish(number, head, base, result, reasons)
+            return move_main(number, head, base, "clean")
+        except (Refused, Waiting, Stop) as e:
+            if remote_refs()[MAIN] == head:
+                raise
+            result, reasons = "late", [f"The review is clean, but the change could not merge: {e}"]
+    record(number, head, base, result, reasons)
+    say("\n".join([f"PR {number}: {result}", *reasons]))
+    report(head, "error" if result == "error" else "failure",
+           {"blocked": "The review found problems. A comment lists them.",
+            "late": "The PR or main changed during the review. Push a new commit."}.get(
+                result, "The reviewer could not finish. The gate tries again later."))
+    if result != "error":
+        comment(number, head, reasons)
 
 
 def owner_show(number):
@@ -549,7 +580,7 @@ def owner_show(number):
     files = live_checks(number, head, base, full=False)
     lines = [f"PR {number}, commit {head}, on main {base}",
              f"Read all of it: https://github.com/{REPO}/compare/{base}...{head}"]
-    lines += [f"{f['status']} {json.dumps(f['path'])}" for f in files]
+    lines += [f"{f['status']} {f['mode']} {json.dumps(f['path'])}" for f in files]
     say("\n".join(lines))
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
         f.write(f"[Read the exact change](https://github.com/{REPO}/compare/{base}...{head})\n\n"
@@ -559,13 +590,13 @@ def owner_show(number):
 
 def owner_land(number, head, base):
     live_checks(number, head, base, full=False)
-    finish(number, head, base, "owner", [])
+    move_main(number, head, base, "owner")
 
 
 def main(args):
     number = r"[1-9][0-9]{0,8}"
     sha = r"[0-9a-f]{40}"
-    commands = {"pick": (pick, []), "review": (review, [number, sha, sha]),
+    commands = {"pick": (pick, []), "claim": (claim, [number, sha, sha]), "review": (review, [number, sha, sha]),
                 "land": (land, [number, sha, sha]), "owner-show": (owner_show, [number]),
                 "owner-land": (owner_land, [number, sha, sha])}
     if not args or args[0] not in commands:

@@ -54,7 +54,7 @@ class GateTest(unittest.TestCase):
         self.addCleanup(setattr, time, "sleep", time.sleep)
         self.prs, self.runs, self.posts, self.reviews = {}, [], [], []
         self.answer, self.fail_posts = {}, False
-        self.before_push = lambda: None
+        self.before_push = lambda specs: None
         self.gate.run_reviewer = self.reviewer
 
     # --- Helpers
@@ -136,12 +136,12 @@ class GateTest(unittest.TestCase):
         if "/pulls/" in path:
             pr = self.prs[int(path.rsplit("/", 1)[1])]
             return {**pr, "merged": pr["head"]["sha"] == self.tip("main")}
-        if path.endswith("/status"):
+        if path.endswith("/status?per_page=100"):
             return {"statuses": []}
         raise AssertionError(path)
 
     def push(self, *refspecs):
-        self.before_push()
+        self.before_push(refspecs)
         self.real_push(*refspecs)
 
     def reviewer(self, text):
@@ -161,7 +161,7 @@ class GateTest(unittest.TestCase):
             return dict(line.rstrip("\n").split("=", 1) for line in f)
 
     def sweep(self):
-        """Runs the three jobs of gate.yml, each with the outputs of the job before it."""
+        """Runs the four jobs of gate.yml, each with the outputs of the job before it."""
         self.shown = io.StringIO()
         with contextlib.redirect_stdout(self.shown):
             open(self.dir + "/out", "w", encoding="ascii").close()
@@ -171,6 +171,7 @@ class GateTest(unittest.TestCase):
             if not picked:
                 return
             args = [picked["pr"], picked["head"], picked["base"]]
+            self.gate.main(["claim", *args])
             try:
                 self.gate.main(["review", *args])
             except (self.gate.Stop, self.gate.Refused):
@@ -198,13 +199,14 @@ class GateTest(unittest.TestCase):
         head = self.pr()
         self.sweep()
         self.assertEqual(self.tip("main"), head)
-        self.assertEqual([(e["result"], e["head"]) for e in self.log()], [("clean", head)])
+        self.assertEqual([(e["result"], e["head"]) for e in self.log()], [("started", head), ("clean", head)])
         self.assertIn("is merged", self.shown.getvalue())
 
     def test_oldest_ready_pr_goes_first_and_the_next_needs_a_rebase(self):
         self.pr(number=1, ci="failure")
         second = self.pr({"two.py": "x = 2\n"}, number=2)
         self.pr({"three.py": "x = 3\n"}, number=3)
+        self.prs = dict(reversed(self.prs.items()))
         self.sweep()
         self.assertEqual(self.tip("main"), second)
         self.prs[2]["state"] = "closed"
@@ -304,13 +306,13 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.log()[-1]["result"], "error")
         self.assertEqual(self.tip("main"), self.main)
         self.answer = {}
-        self.refused("the reviewer could not finish", reviews=1)
+        self.refused("the last review did not end", reviews=1)
         second = self.pr({"two.py": "x = 2\n"}, number=2)
         self.sweep()
         self.assertEqual(self.tip("main"), second)
 
     def test_the_pause_doubles_and_ends(self):
-        errors = [{"time": t, "pr": 1, "head": "a", "result": "error"} for t in (0, 3600)]
+        errors = [{"time": t, "pr": 1, "head": "a", "result": r} for t in (0, 3600) for r in ("started", "error")]
         for now, pauses in ((3601, True), (3600 + 7199, True), (3600 + 7200, False)):
             with self.subTest(now=now):
                 try:
@@ -318,6 +320,25 @@ class GateTest(unittest.TestCase):
                     self.assertFalse(pauses)
                 except self.gate.Waiting:
                     self.assertTrue(pauses)
+
+    def test_a_review_that_never_ends_counts(self):
+        """A cancelled run, or a run with no key, must not give free reviews."""
+        self.pr()
+        self.gate.MAX_REVIEWS_PER_DAY = 1
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.gate.main(["pick"])
+            picked = self.outputs()
+            self.gate.main(["claim", picked["pr"], picked["head"], picked["base"]])
+        self.refused("the last review did not end")
+        self.pr({"b.py": "x = 1\n"}, number=2)
+        self.refused("used its reviews for today")
+
+    def test_no_review_starts_when_the_key_does_not_work(self):
+        self.pr()
+        self.gate.push = lambda *specs: (_ for _ in ()).throw(self.gate.Stop("no key"))
+        with self.assertRaisesRegex(self.gate.Stop, "no key"):
+            self.sweep()
+        self.assertEqual(self.reviews, [])
 
     def test_a_forged_log_or_comment_line_cannot_start_a_command(self):
         self.pr()
@@ -346,6 +367,26 @@ class GateTest(unittest.TestCase):
         self.refused("one commit with one parent")
         self.pr(commit=self.commit({}, "e", parent))
         self.refused("the change is empty")
+
+    def odd_commit(self, header):
+        """Makes a commit object by hand. The header may hold what git commit never writes."""
+        tree = self.sh("git", "rev-parse", self.commit({"app.py": "x = 1\n"}, "o", self.main) + "^{tree}")
+        who = b"t <t@example.invalid> 1700000000 +0000"
+        data = b"tree " + tree.encode() + header.replace(b"WHO", who) + b"\n\nchange\n"
+        head = self.sh("git", "hash-object", "-w", "-t", "commit", "--literally", "--stdin", data=data)
+        self.sh("git", "push", "-q", "-f", self.origin, f"{head}:refs/heads/odd")
+        return head
+
+    def test_a_forged_parent_line(self):
+        parent = b"\nparent " + self.main.encode()
+        good = parent + b"\nauthor WHO\ncommitter WHO"
+        self.pr(commit=self.odd_commit(good))
+        self.sweep()
+        self.assertEqual(len(self.reviews), 1)
+        for header in (b"\nauthor WHO\ncommitter WHO" + parent, good + parent, good + b"\nparent \xff\xfe"):
+            with self.subTest(header=header):
+                self.pr(commit=self.odd_commit(header), number=2)
+                self.refused("one commit with one parent", reviews=1)
 
     def test_protected_paths(self):
         cases = [{".github/gate/gate.py": "x"}, {".github/ci.sh": None}, {"SPEC.md": "Do more.\n"},
@@ -403,6 +444,9 @@ class GateTest(unittest.TestCase):
                  ("app.py", b"x\x00y", "U+0000"), ("app.py", b"\xff\xfe", "not UTF-8"),
                  ("a\u200bb.py", "x\n", "file name"), ("a\nb.py", "x\n", "file name"),
                  ("app.py", "\u3164 = 1\n", "U+3164"), ("app.py", "x = '\U000e0101'\n", "U+E0101"),
+                 ("app.py", "// ok\u2028evil()\n", "U+2028"), ("app.py", "x = '\ue000'\n", "U+E000"),
+                 ("app.py", "x = 'a\ufe0f'\n", "U+FE0F"), ("app.py", "a\u200db = 1\n", "U+200D"),
+                 ("d" * 200 + "/" + "e" * 200 + "/" + "f" * 200, "x\n", "file name"),
                  ("a\u200db.py", "x\n", "file name"), ("logo.png", b"\x89PNG\r\n\x1a\n\xff", "not UTF-8"),
                  ("big.txt", "x" * 400_001, "too large"), ("half.txt", "x" * 250_000, "too large for one review")]
         for path, text, why in cases:
@@ -494,19 +538,21 @@ class GateTest(unittest.TestCase):
         self.gate.run_reviewer = swap
         self.sweep()
         self.assertEqual(self.tip("main"), self.main)
-        self.assertNotEqual(self.prs[1]["head"]["sha"], head)
+        self.assertEqual((self.log()[-1]["result"], self.log()[-1]["head"]), ("late", head))
+        self.prs[1]["head"]["sha"] = head
+        self.refused("changed during the review", reviews=1)
 
     def test_main_that_moves_before_the_push_stops_it(self):
         self.pr()
 
-        def move():
-            self.before_push = lambda: None
-            self.other = self.commit({"other.py": "x\n"}, "main", self.main)
+        def move(specs):
+            if any(spec.endswith(":refs/heads/main") for spec in specs):
+                self.before_push = lambda specs: None
+                self.other = self.commit({"other.py": "x\n"}, "main", self.main)
         self.before_push = move
-        with self.assertRaises(self.gate.Stop):
-            self.sweep()
+        self.sweep()
         self.assertEqual(self.tip("main"), self.other)
-        self.assertEqual(self.log(), [])
+        self.assertEqual([e["result"] for e in self.log()], ["started", "late"])
 
     def test_ci_that_fails_during_the_review_stops_the_merge(self):
         head = self.pr()
@@ -526,7 +572,7 @@ class GateTest(unittest.TestCase):
             return reviewer(text)
         self.gate.run_reviewer = swap
         self.sweep()
-        self.assertEqual([(e["result"], e["head"]) for e in self.log()], [("blocked", head)])
+        self.assertEqual([(e["result"], e["head"]) for e in self.log()], [("started", head), ("blocked", head)])
         self.gate.run_reviewer, self.answer = reviewer, {}
         self.sweep()
         self.assertEqual(self.tip("main"), self.new)
@@ -555,7 +601,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.tip("main"), self.main)
         with contextlib.redirect_stdout(io.StringIO()) as shown:
             self.gate.main(["owner-show", "1"])
-            self.assertIn('M "SPEC.md"', shown.getvalue())
+            self.assertIn('M 100644 "SPEC.md"', shown.getvalue())
             self.assertIn(f"/compare/{self.main}...{head}", shown.getvalue())
             self.assertEqual(self.outputs()["head"], head)
             self.gate.main(["owner-land", "1", head, self.main])
@@ -612,6 +658,7 @@ class ReviewerTest(unittest.TestCase):
         self.assertEqual(set(schema["required"]), set(schema["properties"]))
         self.assertIn("CLAUDE_CODE_OAUTH_TOKEN=token", answer["env"])
         self.assertNotIn("GATE_KEY", answer["env"])
+        self.assertIn("CLAUDE_CODE_DISABLE_ATTACHMENTS=1", answer["env"])
 
     def test_bad_answers_stop_the_gate(self):
         for body in ("echo no", "exit 1", "echo '{\"is_error\": true, \"structured_output\": {}}'",
