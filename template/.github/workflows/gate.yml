@@ -1,0 +1,106 @@
+name: gate
+
+# Looks at the open PRs and merges at most one. It takes nothing from the event, and it
+# runs only files from main. GitHub blocks pull_request_target in public repositories,
+# and these two events also run main's version of this file.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+
+permissions: {}
+
+concurrency:
+  group: gate
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  pick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    outputs:
+      pr: ${{ steps.pick.outputs.pr }}
+      head: ${{ steps.pick.outputs.head }}
+      base: ${{ steps.pick.outputs.base }}
+    steps:
+      - &get_gate
+        name: Get the gate from main
+        run: |
+          git init --quiet .
+          git fetch --quiet --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --quiet FETCH_HEAD -- .github
+      - name: Pick a PR
+        id: pick
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/gate/gate.py pick
+
+  # Holds the reviewer's token, and no key that can write.
+  review:
+    needs: pick
+    if: needs.pick.outputs.pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: gate-review
+      deployment: false
+    permissions: {}
+    outputs:
+      verdict: ${{ steps.review.outputs.verdict }}
+    steps:
+      - *get_gate
+      - name: Get the reviewer
+        env:
+          VERSION: "2.1.336"
+          SHA256: 5d3404165dbce2799e52375361a3704151c927cdb1c7d2b42ec7847aa21f26da
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/claude" \
+            "https://downloads.claude.ai/claude-code-releases/$VERSION/linux-x64/claude"
+          echo "$SHA256  $RUNNER_TEMP/claude" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/claude"
+      - name: Review the change
+        id: review
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          PR: ${{ needs.pick.outputs.pr }}
+          HEAD: ${{ needs.pick.outputs.head }}
+          BASE: ${{ needs.pick.outputs.base }}
+        run: CLAUDE_BIN="$RUNNER_TEMP/claude" python3 -I .github/gate/gate.py review "$PR" "$HEAD" "$BASE"
+
+  # Holds the only key that can write main. It runs also when the review failed or was
+  # cancelled, and then records that.
+  land:
+    needs: [pick, review]
+    if: always() && needs.pick.outputs.pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: gate-land
+      deployment: false
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+      statuses: write
+    steps:
+      - *get_gate
+      - name: Record the result and move main
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GATE_KEY: ${{ secrets.GATE_KEY }}
+          VERDICT: ${{ needs.review.outputs.verdict }}
+          PR: ${{ needs.pick.outputs.pr }}
+          HEAD: ${{ needs.pick.outputs.head }}
+          BASE: ${{ needs.pick.outputs.base }}
+        run: python3 -I .github/gate/gate.py land "$PR" "$HEAD" "$BASE"
