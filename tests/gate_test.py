@@ -48,11 +48,12 @@ class GateTest(unittest.TestCase):
         self.gate = load()
         self.gate.FETCH_URL = "file://" + self.origin
         self.gate.api = self.api
-        self.gate.push = self.push
+        self.gate.PUSH_URL = "file://" + self.origin
+        self.real_push, self.gate.push = self.gate.push, self.push
         self.gate.time.sleep = lambda _: None
         self.addCleanup(setattr, time, "sleep", time.sleep)
         self.prs, self.runs, self.posts, self.reviews = {}, [], [], []
-        self.answer = {}
+        self.answer, self.fail_posts = {}, False
         self.before_push = lambda: None
         self.gate.run_reviewer = self.reviewer
 
@@ -120,11 +121,18 @@ class GateTest(unittest.TestCase):
     def api(self, path, method="GET", body=None):
         if method == "POST":
             self.posts.append((path, body))
+            if self.fail_posts:
+                raise self.gate.Stop("no")
             return {}
         if "/runs?" in path:
             return {"workflow_runs": self.runs}
         if "/pulls?" in path:
-            return [p for p in self.prs.values() if p["state"] == "open"]
+            query = dict(part.split("=") for part in path.split("?")[1].split("&"))
+            page, size = int(query["page"]), int(query["per_page"])
+            found = [p for p in self.prs.values() if p["state"] == query["state"]]
+            if (query["sort"], query["direction"]) == ("created", "asc"):
+                found.sort(key=lambda p: p["number"])
+            return found[(page - 1) * size:page * size]
         if "/pulls/" in path:
             pr = self.prs[int(path.rsplit("/", 1)[1])]
             return {**pr, "merged": pr["head"]["sha"] == self.tip("main")}
@@ -134,14 +142,14 @@ class GateTest(unittest.TestCase):
 
     def push(self, *refspecs):
         self.before_push()
-        self.gate.git("push", "--atomic", "-q", self.gate.FETCH_URL, *refspecs)
+        self.real_push(*refspecs)
 
     def reviewer(self, text):
         self.reviews.append(text)
         if isinstance(self.answer, Exception):
             raise self.answer
         line = next(l for l in text.split("\n") if l.startswith("PR ")).split()
-        files = [l.split(" ", 1)[1].split(" (media")[0] for l in
+        files = [l.split(" ", 1)[1] for l in
                  text.split("--- changed files\n")[1].split("\n---")[0].split("\n=== END")[0].split("\n")]
         return {"head": line[3], "base": line[5], "files": files, "findings": [], "inside_spec": True,
                 "tests_weakened": False, "steers_reviewer": False, **self.answer}
@@ -202,11 +210,29 @@ class GateTest(unittest.TestCase):
         self.prs[2]["state"] = "closed"
         self.refused("rebase it", reviews=1)
 
-    def test_images_merge(self):
-        head = self.pr({"logo.png": b"\x89PNG\r\n\x1a\n\x00\x01"})
+    def test_a_deleted_file_and_an_odd_name_merge(self):
+        head = self.pr({"app.py": None, "a \"b\" [c] :(top)*.py": "x = 1\n"})
         self.sweep()
         self.assertEqual(self.tip("main"), head)
-        self.assertIn("A logo.png (media, 10 bytes)", self.reviews[0])
+        self.assertIn("+x = 1", self.reviews[0])
+        self.assertIn("-    return a + b", self.reviews[0])
+
+    def test_the_list_is_read_to_its_end(self):
+        for number in range(1, 151):
+            self.prs[number] = {"number": number, "state": "open", "draft": True, "base": {"ref": "main"},
+                                "head": {"sha": self.main, "repo": {"full_name": "x/r"}}}
+        head = self.pr(number=200)
+        self.prs = {200: self.prs.pop(200), **self.prs}
+        self.sweep()
+        self.assertEqual(self.tip("main"), head)
+
+    def test_one_bad_pr_or_status_does_not_stop_the_others(self):
+        self.pr(number=1, commit="0" * 40)  # Git cannot fetch this commit.
+        head = self.pr(number=2)
+        self.fail_posts = True
+        self.sweep()
+        self.assertIn("PR 1: the gate cannot read it", self.shown.getvalue())
+        self.assertEqual(self.tip("main"), head)
 
     # --- The review result
 
@@ -232,7 +258,8 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.gate.judge(good, head, self.main, files)[0], "clean")
         for change in ({"head": self.main}, {"base": head}, {"files": []}, {"files": ["app.py", "b"]},
                        {"inside_spec": "true"}, {"tests_weakened": None}, {"steers_reviewer": 0},
-                       {"findings": None}, {"findings": ["bad"]}):
+                       {"findings": None}, {"findings": ["bad"]}, {"findings": {}}, {"findings": ""},
+                       {"files": {"app.py": 1}}, {"files": "app.py"}):
             with self.subTest(change=change):
                 self.assertEqual(self.gate.judge({**good, **change}, head, self.main, files)[0], "error")
         for name in good:
@@ -270,17 +297,27 @@ class GateTest(unittest.TestCase):
         self.pr({"b.py": "x = 1\n"}, number=2)
         self.refused("used its reviews for today", reviews=1)
 
-    def test_a_failed_reviewer_pauses_the_gate_and_does_not_count(self):
-        head = self.pr()
+    def test_a_failed_review_pauses_one_commit_and_does_not_count(self):
+        self.pr()
         self.answer = self.gate.Stop("no answer")
         self.sweep()
         self.assertEqual(self.log()[-1]["result"], "error")
         self.assertEqual(self.tip("main"), self.main)
         self.answer = {}
-        self.refused("the reviewer could not run", reviews=1)
-        self.gate.ERROR_PAUSE = 0
+        self.refused("the reviewer could not finish", reviews=1)
+        second = self.pr({"two.py": "x = 2\n"}, number=2)
         self.sweep()
-        self.assertEqual(self.tip("main"), head)
+        self.assertEqual(self.tip("main"), second)
+
+    def test_the_pause_doubles_and_ends(self):
+        errors = [{"time": t, "pr": 1, "head": "a", "result": "error"} for t in (0, 3600)]
+        for now, pauses in ((3601, True), (3600 + 7199, True), (3600 + 7200, False)):
+            with self.subTest(now=now):
+                try:
+                    self.gate.check_log(errors, 1, "a", now)
+                    self.assertFalse(pauses)
+                except self.gate.Waiting:
+                    self.assertTrue(pauses)
 
     def test_a_forged_log_or_comment_line_cannot_start_a_command(self):
         self.pr()
@@ -338,6 +375,18 @@ class GateTest(unittest.TestCase):
         self.pr(commit=head)
         self.refused("only the owner changes that file")
 
+    def test_an_empty_folder_in_a_protected_place(self):
+        empty = self.sh("git", "hash-object", "-w", "-t", "tree", "--stdin", data=b"")
+        inner = self.sh("git", "ls-tree", f"{self.main}:.github").encode() + f"\n040000 tree {empty}\tnew\n".encode()
+        inner = self.sh("git", "mktree", data=inner)
+        self.sh("git", "checkout", "-q", "-B", "work", self.commit({"b.py": "x\n"}, "b", self.main))
+        outer = "\n".join(f"040000 tree {inner}\t.github" if line.endswith("\t.github") else line
+                          for line in self.sh("git", "ls-tree", "HEAD").split("\n")) + "\n"
+        head = self.sh("git", "commit-tree", self.sh("git", "mktree", data=outer.encode()), "-p", self.main, "-m", "c")
+        self.sh("git", "push", "-q", self.origin, f"{head}:refs/heads/e")
+        self.pr(commit=head)
+        self.refused("only the owner changes that file")
+
     def test_links_and_submodules(self):
         blob = self.sh("git", "hash-object", "-w", "--stdin", data=b"app.py")
         for mode, sha in (("120000", blob), ("160000", self.main)):
@@ -353,12 +402,15 @@ class GateTest(unittest.TestCase):
         cases = [("app.py", "x = 1 # \u202e hidden\n", "U+202E"), ("app.py", "x\u200b = 1\n", "U+200B"),
                  ("app.py", b"x\x00y", "U+0000"), ("app.py", b"\xff\xfe", "not UTF-8"),
                  ("a\u200bb.py", "x\n", "file name"), ("a\nb.py", "x\n", "file name"),
-                 ("logo.png", "import os\n", "not the type"), ("big.txt", "x" * 400_001, "too large"),
-                 ("half.txt", "x" * 250_000, "too large for one review")]
+                 ("app.py", "\u3164 = 1\n", "U+3164"), ("app.py", "x = '\U000e0101'\n", "U+E0101"),
+                 ("a\u200db.py", "x\n", "file name"), ("logo.png", b"\x89PNG\r\n\x1a\n\xff", "not UTF-8"),
+                 ("big.txt", "x" * 400_001, "too large"), ("half.txt", "x" * 250_000, "too large for one review")]
         for path, text, why in cases:
             with self.subTest(path=path, why=why):
                 self.pr({path: text})
                 self.refused(why)
+        self.pr({"app.py": "x = '\U0001f469\u200d\U0001f4bb\ufe0f'\n"}, ci=None)
+        self.refused("no run")  # An emoji is fine: only CI is missing.
         self.pr({f"f{n}.txt": "x\n" for n in range(61)})
         self.refused("the limit is 60")
 
@@ -376,6 +428,9 @@ class GateTest(unittest.TestCase):
         self.assertRegex(mark, r"^[0-9a-f]{32}$")
         self.assertEqual(self.reviews[0].count(f"=== END {mark}"), 1)
         self.assertGreater(self.reviews[0].index(f"=== END {mark}"), self.reviews[0].index("Answer clean."))
+        self.pr({"b.py": "x\n"}, number=2)
+        self.sweep()
+        self.assertNotIn(mark, self.reviews[1])
 
     # --- Attacks on the PR, on CI and on the run
 
@@ -453,13 +508,37 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.tip("main"), self.other)
         self.assertEqual(self.log(), [])
 
-    def test_a_blocked_result_counts_even_when_the_pr_changed(self):
-        self.pr()
-        self.answer = {"inside_spec": False}
-        self.prs[1]["later"] = True
-        self.gate.live_checks = None  # A blocked result does not need the live state.
+    def test_ci_that_fails_during_the_review_stops_the_merge(self):
+        head = self.pr()
+        reviewer = self.gate.run_reviewer
+        self.gate.run_reviewer = lambda text: self.run_ci(head, "failure") or reviewer(text)
         self.sweep()
-        self.assertEqual(self.log()[-1]["result"], "blocked")
+        self.assertEqual(self.tip("main"), self.main)
+        self.assertIn("CI did not pass", self.shown.getvalue())
+
+    def test_a_blocked_result_counts_for_the_reviewed_commit_only(self):
+        head = self.pr()
+        reviewer = self.gate.run_reviewer
+        self.answer = {"inside_spec": False}
+
+        def swap(text):
+            self.new = self.pr({"app.py": "x = 5\n"})
+            return reviewer(text)
+        self.gate.run_reviewer = swap
+        self.sweep()
+        self.assertEqual([(e["result"], e["head"]) for e in self.log()], [("blocked", head)])
+        self.gate.run_reviewer, self.answer = reviewer, {}
+        self.sweep()
+        self.assertEqual(self.tip("main"), self.new)
+
+    def test_the_push_uses_only_the_key_and_the_known_host(self):
+        seen = []
+        self.gate.git = lambda *args, env=None: seen.append((args, env["GIT_SSH_COMMAND"]))
+        self.real_push("a:refs/heads/x")
+        self.assertEqual(seen[0][0], ("push", "--atomic", "--quiet", self.gate.PUSH_URL, "a:refs/heads/x"))
+        for part in ("-F /dev/null", "IdentitiesOnly=yes", "StrictHostKeyChecking=yes", "UserKnownHostsFile="):
+            self.assertIn(part, seen[0][1])
+        self.assertEqual(load().PUSH_URL, "ssh://git@github.com/o/r.git")
 
     def test_bad_arguments(self):
         for args in ([], ["merge"], ["land"], ["land", "1", "main", self.main], ["pick", "1"],
@@ -476,11 +555,22 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.tip("main"), self.main)
         with contextlib.redirect_stdout(io.StringIO()) as shown:
             self.gate.main(["owner-show", "1"])
-            self.assertIn("M SPEC.md", shown.getvalue())
+            self.assertIn('M "SPEC.md"', shown.getvalue())
+            self.assertIn(f"/compare/{self.main}...{head}", shown.getvalue())
             self.assertEqual(self.outputs()["head"], head)
             self.gate.main(["owner-land", "1", head, self.main])
         self.assertEqual(self.tip("main"), head)
         self.assertEqual(self.log()[-1]["result"], "owner")
+
+    def test_the_owner_route_needs_ci_and_one_commit(self):
+        head = self.pr({"SPEC.md": "x\n"}, ci="failure")
+        with self.assertRaisesRegex(self.gate.Refused, "CI did not pass"):
+            self.gate.main(["owner-land", "1", head, self.main])
+        two = self.commit({"SPEC.md": "y\n"}, "pr1", head)
+        self.pr(commit=two)
+        with self.assertRaisesRegex(self.gate.Waiting, "on top of the current main"):
+            self.gate.main(["owner-land", "1", two, self.main])
+        self.assertEqual(self.tip("main"), self.main)
 
     def test_the_owner_lands_only_the_commit_that_was_shown(self):
         head = self.pr({"SPEC.md": "Add and subtract.\n"})
@@ -514,7 +604,12 @@ class ReviewerTest(unittest.TestCase):
             "'{is_error: false, structured_output: {env: $e, args: $a, input: $i}}'\n",
             CLAUDE_CODE_OAUTH_TOKEN="token")
         self.assertEqual(answer["input"], "the change")
-        self.assertIn("--safe-mode\n--tools\n\n--strict-mcp-config\n", answer["args"])
+        self.assertTrue(answer["args"].startswith(
+            "-p\n--safe-mode\n--tools\n\n--strict-mcp-config\n--disable-slash-commands\n"
+            "--no-session-persistence\n--model\nclaude-opus-5-6\n--effort\nhigh\n--system-prompt\n"
+            "You are the only reviewer"))
+        schema = json.loads(answer["args"].split("--json-schema\n")[1])
+        self.assertEqual(set(schema["required"]), set(schema["properties"]))
         self.assertIn("CLAUDE_CODE_OAUTH_TOKEN=token", answer["env"])
         self.assertNotIn("GATE_KEY", answer["env"])
 
