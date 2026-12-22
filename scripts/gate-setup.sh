@@ -7,8 +7,8 @@
 #                                             read a secret, so it cannot see a token that expired
 #
 # It needs admin rights on the repository, also with --check. Agents can use each login that
-# stays on this computer, so no login with these rights stays. When the script needs them,
-# it opens the browser. The owner then logs in for this one run.
+# stays on this computer, so no login with these rights stays. The script then asks for a
+# token that lives for one day, and keeps it in memory only.
 #
 # Main must already hold the files of template/.github, and also .github/ci.sh and SPEC.md,
 # because after this only the gate can write main. Run `claude setup-token` first: the
@@ -42,18 +42,25 @@ for tool in gh git ssh-keygen claude; do
   [ "$mode" != --check ] || [ "$tool" = gh ] || [ "$tool" = git ] || continue
   command -v "$tool" > /dev/null || stop "this computer has no command $tool. Nothing changed."
 done
-repo=$(api "repos/$repo" --jq .full_name) || stop "cannot read $1."
-folder=$(mktemp -d)
-trap 'rm -rf "${folder:?}"' EXIT
+# A terminal can break a long token into lines, so an empty line ends it. A token never
+# becomes an argument, because other users see those.
+read_token() { # WHAT
+  local line
+  echo "Paste $1. Then press Return twice. It stays hidden."
+  token=
+  while IFS= read -rs line && [ -n "$line" ]; do token+=$line; done
+  token=$(printf %s "$token" | tr -d '[:space:]')
+  [ -n "$token" ] || stop "no token. Nothing changed."
+}
+export GH_HOST=github.com
 if ! api "repos/$repo/actions/permissions" --silent 2> /dev/null; then
-  [ -t 0 ] || stop "this login cannot read the settings of $repo. The owner runs this in a terminal. Nothing changed."
-  echo "This computer's login cannot read the settings of $repo. Log in as the owner, for this run only."
-  unset GH_TOKEN GITHUB_TOKEN
-  export GH_CONFIG_DIR=$folder/gh
-  # With ssh, gh does not offer to give this login to git.
-  gh auth login --hostname github.com --web --expiring --insecure-storage --git-protocol ssh --skip-ssh-key \
-    || stop "no login. Nothing changed."
+  echo "This computer's login cannot read the settings of $repo. Open this page, choose only this repository, and make the token:"
+  echo "https://github.com/settings/personal-access-tokens/new?name=gate-setup&target_name=${repo%%/*}&expires_in=1&administration=write&environments=write&actions=write&secrets=read&contents=read"
+  read_token "that token"
+  export GH_TOKEN=$token
+  api "repos/$repo/actions/permissions" --silent || stop "this token cannot read the settings of $repo. Nothing changed."
 fi
+repo=$(api "repos/$repo" --jq .full_name) || stop "cannot read $1."
 
 workflows="ci.yml gate.yml owner.yml"
 refs='["refs/heads/gate-log","refs/heads/main"]'
@@ -190,16 +197,14 @@ if [ "$mode" = all ]; then
       --jq '[.secrets[].name | select(. != "GATE_KEY" and . != "CLAUDE_CODE_OAUTH_TOKEN")] | tojson' || true)"
   done
 fi
-[ "$mode" != --token ] || check_environments
+[ "$mode" != --token ] || { check_locks; check_environments; }
 [ "$bad" = 0 ] || stop "nothing changed. Correct the lines marked BAD, then run this again."
 
-# A terminal can break the long token into lines, so an empty line ends it. The trial uses
-# the model of the gate. The token never becomes an argument, because other users see those.
-echo "Paste the token that 'claude setup-token' printed. Then press Return twice. It stays hidden."
-token=
-while IFS= read -rs line && [ -n "$line" ]; do token+=$line; done
-token=$(printf %s "$token" | tr -d '[:space:]')
-[ -n "$token" ] || stop "no token. Nothing changed."
+folder=$(mktemp -d)
+trap 'rm -rf "${folder:?}"' EXIT
+
+# The trial uses the model of the gate.
+read_token "the token that 'claude setup-token' printed"
 echo "Trying the token..."
 model=$(sed -n 's/^MODEL = "\(.*\)"$/\1/p' "$template/.github/gate/gate.py")
 # shellcheck disable=SC2016 # The inner bash reads the token.

@@ -8,12 +8,10 @@ import concurrent.futures
 import copy
 import json
 import os
-import pty
 import socketserver
 import subprocess
 import sys
 import tempfile
-import termios
 import threading
 import unittest
 
@@ -27,12 +25,8 @@ FILES = ["gate/gate.py", "gate/review.md", "gate/review.schema.json",
 FAKE_GH = """#!/bin/bash
 data=
 case " $* " in *" --input "* | " secret "*) data=$(cat) ;; esac
-if [ "$1" = auth ]; then
-  mkdir -p "$GH_CONFIG_DIR" && echo "a login" > "$GH_CONFIG_DIR/hosts.yml"
-  set -- "$@" "$GH_CONFIG_DIR" "${GH_TOKEN-none}"
-fi
 exec 3<> "/dev/tcp/127.0.0.1/$FAKE_PORT"
-printf '%s\\0' "$#" "$FAKE_STATE" "$@" "$data" >&3
+printf '%s\\0' "$#" "$FAKE_STATE" "$GH_HOST $GH_TOKEN" "$@" "$data" >&3
 read -r code <&3
 cat <&3
 exit "$code"
@@ -53,14 +47,14 @@ class Server(socketserver.StreamRequestHandler):
                 text += self.rfile.read(1)
             return text[:-1].decode()
         count = int(field())
-        state, *args = [field() for _ in range(count + 1)]
+        state, login, *args = [field() for _ in range(count + 2)]
         try:
-            fake_gh(self.states[state], args, field())
+            fake_gh(self.states[state], args, field(), login)
         except Done as e:
             self.wfile.write(f"{e.args[0]}\n{e.args[1]}".encode())
 
 
-def fake_gh(s, args, data):
+def fake_gh(s, args, data, login):
     """Answers the calls that gate-setup.sh makes. It writes each change into state["did"]."""
     def finish(answer=None, code=0):
         text = json.dumps(answer)
@@ -86,9 +80,6 @@ def fake_gh(s, args, data):
         # For the key, it keeps which deploy key the secret belongs to.
         s["envs"][env]["secrets"][name] = value if name != "GATE_KEY" else s["keys"][-1]["id"]
         s["envs"][env].setdefault("times", {})[name] = now()
-        finish()
-    if args[0] == "auth":
-        s["login"], s["admin"] = args, True
         finish()
     rest = iter(args[1:])
     for a in rest:
@@ -147,7 +138,7 @@ def fake_gh(s, args, data):
         items(s["rulesets"])
     if part[0] == "rules":
         finish([{"type": rule["type"], "ruleset_id": r["id"]} for r in s["rulesets"] for rule in r["rules"]])
-    if url.startswith("actions/permissions") and not s.get("admin", True):
+    if url.startswith("actions/permissions") and login != "github.com one-day" and not s.get("admin", True):
         finish({"message": "Resource not accessible by personal access token"}, 1)
     if url == "actions/permissions":
         finish({"enabled": s["actions"][0], "allowed_actions": s["actions"][1]})
@@ -235,24 +226,15 @@ class SetupTest(unittest.TestCase):
     def sh(self, *args):
         return subprocess.run(args, stdout=subprocess.PIPE, text=True, check=True).stdout
 
-    def call(self, state, *args, repo="o/new", token="good-\n  token\n\n", terminal=False):
+    def call(self, state, *args, repo="o/new", token="good-\n  token\n\n"):
         """Runs the script on a copy of the state. It returns the exit code, the text and the new state."""
         state = {**copy.deepcopy(state), "did": [], "calls": []}
         name = str(id(state))
         Server.states[name] = state
-        typed = {"input": token}
-        if terminal:
-            keyboard, screen = pty.openpty()
-            self.addCleanup(os.close, keyboard)
-            self.addCleanup(os.close, screen)
-            mode = termios.tcgetattr(screen)
-            mode[3] &= ~termios.ECHO  # Nobody reads the echo, and `read -s` would wait for that.
-            termios.tcsetattr(screen, termios.TCSANOW, mode)
-            os.write(keyboard, token.encode())
-            typed = {"stdin": screen}
-        done = subprocess.run(["/bin/bash", SETUP, *args, repo], **typed, text=True, check=False,
+        done = subprocess.run(["/bin/bash", SETUP, *args, repo], input=token, text=True, check=False,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               env={**os.environ, "PATH": f"{self.dir}/bin:{os.environ['PATH']}", "GH_TOKEN": "small",
+                                   "GH_HOST": "github.example",
                                    "FAKE_PORT": str(self.port), "FAKE_STATE": name, "GATE_SETUP_WAIT": "0"})
         del Server.states[name]
         return done.returncode, done.stdout, state
@@ -305,6 +287,9 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(self.run_setup("--token"), 0, self.text)
         self.assertEqual(self.state["did"], ["secret gate-review"])
         self.assertNotIn("good-", self.text)
+        self.state["rulesets"][0]["enforcement"] = "disabled"
+        self.assertEqual(self.run_setup("--token"), 1)
+        self.assertEqual(self.state["did"], [])
 
     def test_old_runs_are_gone_before_the_key_exists(self):
         self.assertEqual(self.run_setup(), 0, self.text)
@@ -346,22 +331,18 @@ class SetupTest(unittest.TestCase):
                 self.assertIn("nothing changed", self.text)
                 self.assertEqual(self.state["did"], [])
 
-    def test_a_login_with_admin_rights_lasts_for_one_run(self):
+    def test_a_token_for_one_run_gives_the_admin_rights(self):
         self.state["admin"] = False
         for mode in ((), ("--check",), ("--token",)):
-            self.assertEqual(self.run_setup(*mode), 1)
-            self.assertIn("The owner runs this in a terminal", self.text)
-            self.assertNotIn("login", self.state)
-            self.assertEqual(self.state["did"], [])
-        for mode in ((), ("--check",)):
-            with self.subTest(mode=mode):
-                self.state["admin"] = False
-                self.assertEqual(self.run_setup(*mode, terminal=True), 0, self.text)
-                *_, folder, token = self.state["login"]
-                self.assertEqual((os.path.exists(folder), token), (False, "none"))
-        self.state.pop("login")
-        self.assertEqual(self.run_setup("--check", terminal=True), 0, self.text)
-        self.assertNotIn("login", self.state)
+            for typed, why in (("\n", "no token"), ("wrong\n\n", "this token cannot read the settings")):
+                with self.subTest(mode=mode, why=why):
+                    self.assertEqual(self.run_setup(*mode, token=typed), 1)
+                    self.assertIn(why, self.text)
+                    self.assertEqual(self.state["did"], [])
+        self.assertEqual(self.run_setup(token="one-\nday\n\ngood-\n  token\n\n"), 0, self.text)
+        self.assertEqual(self.run_setup("--check", token="one-day\n\n"), 0, self.text)
+        self.assertIn("&expires_in=1&administration=write", self.text)
+        self.assertNotIn("one-day", self.text)
 
     def test_a_workflow_that_github_turned_off(self):
         self.assertEqual(self.run_setup(), 0, self.text)
