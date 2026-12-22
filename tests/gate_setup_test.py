@@ -335,7 +335,7 @@ class SetupTest(unittest.TestCase):
                 self.state["files"] = files
                 self.stops("nothing changed", changes=False)
         self.state["files"], spec = good, self.state["spec"]
-        for text in ("No line.\n", spec + "Budget: 90 PRs and 9 days.\n", spec.replace("30", "0"), spec.replace("days.", "days. More")):
+        for text in ("No line.\n", spec + "Budget: 90 PRs and 9 days.\n", spec + "Budget: no limit\n", spec.replace("30", "0"), spec.replace("days.", "days. More")):
             with self.subTest(text=text):
                 self.state["spec"] = text
                 self.stops("SPEC.md has one line such as", changes=False)

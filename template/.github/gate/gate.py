@@ -377,7 +377,10 @@ def read_budget(commit):
 
 
 def check_budget(log, number, budget, now):
-    """The owner's yes to a spec starts its budget. The start of the log is the yes to the first one."""
+    """The owner's yes to a spec starts its budget. The first version starts at its first review.
+
+    It counts PRs, not reviews: a PR that had a review can still get the next one.
+    """
     log = log[max((n for n, e in enumerate(log) if e.get("new_spec")), default=0):]
     prs, days = budget
     reviewed = {e["pr"] for e in counted(log)}
@@ -707,10 +710,6 @@ def warnings(base, head, files):
             yield f"WARNING: {name} holds {odd}, which a reader does not see"
 
 
-def is_new_spec(base, head):
-    return git("rev-parse", f"{base}:{SPEC}") != git("rev-parse", f"{head}:{SPEC}")
-
-
 def owner_show(number):
     base = check_own_version()[MAIN]
     pr = api(f"/repos/{REPO}/pulls/{number}")
@@ -723,7 +722,7 @@ def owner_show(number):
     files.sort(key=lambda f: not is_protected(f["path"]))
     lines = [f"PR {number}, commit {head}, on main {base}",
              f"Read all of it: https://github.com/{REPO}/compare/{base}...{head}"]
-    if is_new_spec(base, head):
+    if any(f["path"] == SPEC for f in files):
         lines.append(f"This is a new spec. Your approval is the yes to it. Its budget is {prs} PRs and {days} days.")
     lines += [f"{f['status']} {f['mode']} {json.dumps(f['path'])}" for f in files]
     lines += warnings(base, head, files)
@@ -735,9 +734,9 @@ def owner_show(number):
 
 
 def owner_land(number, head, base):
-    live_checks(number, head, base, full=False)
+    files = live_checks(number, head, base, full=False)
     read_budget(head)
-    move_main(number, head, base, "owner", new_spec=is_new_spec(base, head))
+    move_main(number, head, base, "owner", new_spec=any(f["path"] == SPEC for f in files))
 
 
 def main(args):

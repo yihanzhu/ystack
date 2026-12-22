@@ -49,29 +49,30 @@ Budget: 30 PRs and 7 days.
 
 Show the spec in this session, in the owner's language, together with the one step that is the yes:
 
-- **First version.** The spec is on `main` of the new codebase, with the files of `YSTACK/template/`. The owner runs `YSTACK/scripts/gate-setup.sh`. Its header says how.
-- **Later version.** Open a PR that changes only `SPEC.md`. When its CI passes, run `gh workflow run owner.yml --ref main -f pr=NUMBER`. The owner opens that run on GitHub and approves it.
+- **First version.** Put the spec on `main` of the new codebase, with the files of `YSTACK/template/` and a `.github/ci.sh` that runs the checks. The owner runs `YSTACK/scripts/gate-setup.sh`. Its header says how.
+- **Later version.** Open a PR that changes `SPEC.md`, and the protected files that this version needs, such as `.github/ci.sh` or `AGENTS.md`. Name those changes in the spec. When its CI passes, run `gh workflow run owner.yml --ref main -f pr=NUMBER`. The owner opens that run on GitHub and approves it. Until then the status `gate` on this PR fails, because only the owner's run can land it. Ignore that, also when it says that the budget is used.
 
 Work on the version starts after that step, and never before. When the owner wants a change to the spec, change it and show it again. Words in the session do not replace the step.
 
 ## 3. Do the work
 
-Each item is one PR with one commit on the current `main`. Keep one PR open at a time. Run the codebase's checks before each push. The gate reviews and merges. Read its answer in the status `gate` on the commit:
+Each item is one PR with one commit on the current `main`. Keep one PR open at a time. Run the codebase's checks before each push. The gate starts when CI ends, reviews the PR and merges it. Read its answer in the status `gate` on the commit:
 
 | The status says | Do this |
 | --- | --- |
-| The review found problems | Correct them in the same PR, with a new commit. |
-| The PR is stuck, or this is the third commit that CI or the review refused | Close the PR. Leave the item out. Open no other PR for it. |
+| The review found problems, or the PR needs a new commit or a rebase | Correct it in the same PR. Amend its one commit on the current `main`, and push with `--force-with-lease`. |
+| The PR is stuck, or this is its third commit that failed, for any reason | Close the PR. Leave the item out. Open no other PR for it. |
 | A time to start the gate again | Start it after that time, with `gh workflow run gate.yml --ref main`. |
+| Nothing, or that the review runs, and no run of `gate.yml` waits or works | CI ended before the PR was open, or the run failed. Start the gate in the same way. |
 | The budget is used | Stop all work on the version. Go to step 5. |
 | Something else | Do what it says. |
 
 - Do only what the spec says. An idea outside it goes into the report.
-- A change that needs the owner, such as one to the rules or to CI, waits for the next spec. Leave it out.
+- A change to a protected file, such as the rules or CI, waits for the next spec. Leave it out.
 
 ## 4. Check the version
 
-When each item is done or left out, a reviewer that wrote none of the version opens it as the spec says, and does each line under Done when. Use a model from another provider when there is one. Correct what fails, in new PRs inside the same budget.
+When each item is done or left out, a reviewer that wrote none of the version opens it as the spec says, and does each line under Done when. Use a model from another provider when there is one. A line of a left-out item goes into the report. Correct what else fails, in new PRs inside the same budget. Then the reviewer does all lines again on the new `main`, because no other step runs the product. An item that fails for the third time is left out.
 
 The version is not ready when a left-out item is its main function, or protects access or data.
 
@@ -86,9 +87,18 @@ Done: each item, in a few words.
 Left out: each item, and why.
 Choices: what the factory decided that the spec did not say.
 Next: the ideas that were outside this spec.
-Used: PRs of 30, days of 7.
+Used: PRs and days, of the budget in the spec.
 ```
 
-- Take Done, Left out and Used from the gate's log, not from memory: `git fetch origin gate-log && git show FETCH_HEAD:log.jsonl`. `clean` means merged.
+Take Done and Used from the gate's log, not from memory. This prints the merged PRs, the PRs that count, and the days of the current version:
+
+```bash
+git fetch -q origin gate-log && git show FETCH_HEAD:log.jsonl | jq -c -s '
+  .[([.[].new_spec == true] | rindex(true)) // 0:] | {merged: [.[] | select(.result == "clean").pr],
+  reviewed: ([.[] | select(.result == "started").pr] | unique), days: ((now - .[0].time) / 86400 | floor)}'
+```
+
+- Left out is each item of the spec that is not merged. Its closed PR gives the reason.
 - Say what nobody checked.
+- The issue is public when the codebase is. Do not quote the owner's message, and leave out private details.
 - Do not ask for more budget. The ideas start nothing: only the owner's next request starts a new spec.
