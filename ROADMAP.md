@@ -35,8 +35,8 @@ fit in the limit of 10 PRs in `NORTH_STAR.md`.
     commit. Before this step, the owner says what the first product is, because its
     stack decides the template.
 16. Build the first version of that product with existing tools. This is the test of
-    the factory. Try Claude Code Projects first for the work without the owner, and
-    Codex for the review.
+    the factory. The agents work in a session on the owner's computer. Try Codex for the
+    review of the finished version.
 17. Website copy for the new purpose, after the first version works. Until then the
     site describes north star E.
 
