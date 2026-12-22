@@ -322,6 +322,8 @@ class GateTest(unittest.TestCase):
                 ([*new, line("started", 4, 7), line("started", 5, 7)], 6, 8, "2 PRs"),
                 ([*new, line("started", 4, 7), line("started", 5, 7)], 1, 8, "2 PRs"),
                 ([line("started", 1, 0), line("started", 1, 1)], 2, 2, None),
+                ([line("owner", 1, 0, new_spec=False)], 2, 8, None),
+                ([line("owner", 1, 0, new_spec=False), line("started", 2, 5)], 2, 11.9, None),
                 ([line("owner", 1, 0, new_spec=True), line("owner", 2, 6, new_spec=True)], 3, 8, None)):
             with self.subTest(log=log, number=number, day=day):
                 with self.assertRaisesRegex(self.gate.Refused, f"is used: {used}. Stop") if used else contextlib.nullcontext():
@@ -358,8 +360,11 @@ class GateTest(unittest.TestCase):
                            for days, pr, result, more in lines).encode()
         first = [(9, 1, "started", {}), (9, 1, "clean", {}), (8, 2, "started", {}), (8, 2, "blocked", {})]
         second = [(3, 3, "owner", {"new_spec": True}), (2, 4, "started", {}), (2, 4, "blocked", {}),
-                  (1, 4, "started", {}), (1, 4, "clean", {}), (1, 5, "owner", {"new_spec": False})]
+                  (1, 4, "started", {}), (1, 4, "clean", {}), (1, 5, "owner", {"new_spec": False}),
+                  (0, 6, "started", {}), (0, 6, "down", {})]
         for lines, want in ((first, {"merged": [1], "reviewed": [1, 2], "days": 9}),
+                            ([(20, 7, "owner", {"new_spec": False}), *first], {"merged": [1], "reviewed": [1, 2], "days": 9}),
+                            (first[:0], {"merged": [], "reviewed": [], "days": 0}),
                             (first + second, {"merged": [4], "reviewed": [4], "days": 3})):
             self.assertEqual(json.loads(self.sh("jq", "-c", "-s", program, data=log(*lines))), want)
 

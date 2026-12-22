@@ -384,7 +384,8 @@ def check_budget(log, number, budget, now):
     log = log[max((n for n, e in enumerate(log) if e.get("new_spec")), default=0):]
     prs, days = budget
     reviewed = {e["pr"] for e in counted(log)}
-    used = f"{days} days" if log and now - log[0]["time"] >= days * 86400 else ""
+    start = next((e["time"] for e in log if e.get("new_spec") or e["result"] == "started"), now)
+    used = f"{days} days" if now - start >= days * 86400 else ""
     if not used and len(reviewed) >= prs and number not in reviewed:
         used = f"{prs} PRs"
     if used:

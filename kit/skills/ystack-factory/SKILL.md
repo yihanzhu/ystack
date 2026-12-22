@@ -95,10 +95,13 @@ Take Done and Used from the gate's log, not from memory. This prints the merged 
 ```bash
 git fetch -q origin gate-log && git show FETCH_HEAD:log.jsonl | jq -c -s '
   .[([.[].new_spec == true] | rindex(true)) // 0:] | {merged: [.[] | select(.result == "clean").pr],
-  reviewed: ([.[] | select(.result == "started").pr] | unique), days: ((now - .[0].time) / 86400 | floor)}'
+  reviewed: (reduce .[] as $e ([]; if $e.result == "started" then . + [$e.pr]
+    elif $e.result == "down" then .[:-1] else . end) | unique),
+  days: ((now - ([.[] | select(.new_spec or .result == "started").time][0] // now)) / 86400 | floor)}'
 ```
 
-- Left out is each item of the spec that is not merged. Its closed PR gives the reason.
+- With no branch `gate-log`, no PR had a review, and no day counts.
+- Left out is each item that is not merged, or that the last check of the version refused. Give the reason.
 - Say what nobody checked.
 - The issue is public when the codebase is. Do not quote the owner's message, and leave out private details.
 - Do not ask for more budget. The ideas start nothing: only the owner's next request starts a new spec.
