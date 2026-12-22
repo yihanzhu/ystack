@@ -320,6 +320,39 @@ class GateTest(unittest.TestCase):
                 with self.assertRaises(ends) if ends else contextlib.nullcontext():
                     self.gate.check_log(errors[:2 * tries], 1, "a", now)
 
+    def test_a_reviewer_that_is_down_stops_all_prs_and_counts_for_none(self):
+        self.pr()
+        second = self.pr({"two.py": "x = 2\n"}, number=2)
+        self.gate.MAX_REVIEWS_PER_DAY = 1
+        self.answer = self.gate.Down("401 the token is invalid")
+        self.sweep()
+        self.assertEqual((self.log()[-1]["result"], self.log()[-1]["reasons"]), ("down", "401 the token is invalid"))
+        self.assertIn("401 the token is invalid", self.posts[-1][1]["description"])
+        self.answer = {}
+        self.refused("PR 2: the reviewer does not work now", reviews=1)
+        # When the pause ends, another PR goes first.
+        self.gate.DOWN_PAUSE = 0
+        self.sweep()
+        self.assertEqual(self.tip("main"), second)
+
+    def test_the_tries_do_not_count_a_reviewer_that_is_down(self):
+        log = [{"time": t, "pr": 1, "head": "a", "result": r} for t in range(5) for r in ("started", "down")]
+        self.gate.check_log(log, 1, "a", 3604)
+        for now in (1803, 3603):
+            with self.assertRaises(self.gate.Waiting):
+                self.gate.check_log(log, 1, "a", now)
+
+    def test_the_log_says_why_a_review_did_not_end(self):
+        slow = subprocess.TimeoutExpired(["claude", "the whole prompt"], 1200)
+        for number, (answer, why) in enumerate([(self.gate.Stop("no JSON"), "no JSON"), (slow, "took too long"),
+                                                ({"findings": "x" * 70_000}, "answer is too long")], 1):
+            self.pr({f"{number}.py": "x = 1\n"}, number=number)
+            self.answer = answer
+            self.sweep()
+            self.assertEqual(self.log()[-1]["result"], "error")
+            self.assertRegex(self.log()[-1]["reasons"], why)
+            self.assertNotIn("whole prompt", self.log()[-1]["reasons"])
+
     def test_a_github_failure_after_a_clean_review_is_no_verdict(self):
         head = self.pr()
         reviewer, api = self.gate.run_reviewer, self.gate.api
@@ -703,6 +736,15 @@ class ReviewerTest(unittest.TestCase):
             with self.subTest(body=body), self.assertRaises(Exception) as caught:
                 self.run_fake(body)
             self.assertEqual(type(caught.exception).__name__, "Stop")
+
+    def test_only_a_failure_that_no_pr_can_cause_means_down(self):
+        for reason, status, name in (("api_error", 401, "Down"), ("api_error", 429, "Down"), ("api_error", 529, "Down"),
+                                     ("api_error", None, "Down"), ("api_error", 400, "Stop"), ("api_error", 413, "Stop"),
+                                     ("max_turns", None, "Stop")):
+            answer = {"is_error": True, "terminal_reason": reason, "api_error_status": status, "result": "The cause"}
+            with self.subTest(reason=reason, status=status), self.assertRaisesRegex(Exception, "The cause") as caught:
+                self.run_fake(f"echo '{json.dumps(answer)}'; exit 1")
+            self.assertEqual(type(caught.exception).__name__, name)
 
 
 if __name__ == "__main__":

@@ -45,7 +45,7 @@ def fake_gh(args):
         name, env = args[2], args[args.index("--env") + 1]
         change(f"secret {env}")
         value = sys.stdin.read()
-        s["envs"][env]["secrets"][name] = len(value)
+        s["envs"][env]["secrets"][name] = value if name == "CLAUDE_CODE_OAUTH_TOKEN" else len(value)
         finish()
     rest = iter(args[1:])
     for a in rest:
@@ -148,7 +148,11 @@ class SetupTest(unittest.TestCase):
         os.mkdir(self.dir + "/bin")
         with open(self.dir + "/bin/gh", "w", encoding="utf-8") as f:
             f.write(f'#!/bin/bash\nexec python3 -I "{os.path.abspath(__file__)}" gh "$@"\n')
-        os.chmod(self.dir + "/bin/gh", 0o755)
+        with open(self.dir + "/bin/claude", "w", encoding="utf-8") as f:
+            f.write('#!/bin/bash\n[ "$CLAUDE_CODE_OAUTH_TOKEN" = "$(printf %s good-token)" ] && [ "$(cat)" ] && exit 0\n'
+                    'echo "401 invalid"; exit 1\n')
+        for name in ("gh", "claude"):
+            os.chmod(f"{self.dir}/bin/{name}", 0o755)
         files = {f".github/{f}": self.sh("git", "hash-object", f"{ROOT}/template/.github/{f}").strip() for f in FILES}
         self.state = {"visibility": "public", "files": {**files, ".github/ci.sh": "a", "SPEC.md": "b"},
                       "rulesets": [], "keys": [], "envs": {}, "token": ["write", True], "log": False,
@@ -159,21 +163,21 @@ class SetupTest(unittest.TestCase):
     def sh(self, *args):
         return subprocess.run(args, stdout=subprocess.PIPE, text=True, check=True).stdout
 
-    def call(self, state, *args, repo="o/new"):
+    def call(self, state, *args, repo="o/new", token="good-\n  token\n\n"):
         """Runs the script on a copy of the state. It returns the exit code, the text and the new state."""
         with tempfile.TemporaryDirectory(dir=self.dir) as folder:
             path = folder + "/state.json"
             with open(path, "w", encoding="utf-8") as f:
                 json.dump({**state, "did": [], "calls": []}, f)
-            done = subprocess.run(["/bin/bash", SETUP, *args, repo], input="a token", text=True, check=False,
+            done = subprocess.run(["/bin/bash", SETUP, *args, repo], input=token, text=True, check=False,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                   env={**os.environ, "PATH": f"{self.dir}/bin:{os.environ['PATH']}",
                                        "FAKE_STATE": path, "GATE_SETUP_WAIT": "0"})
             with open(path, encoding="utf-8") as f:
                 return done.returncode, done.stdout, json.load(f)
 
-    def run_setup(self, *args, repo="o/new"):
-        code, self.text, self.state = self.call(self.state, *args, repo=repo)
+    def run_setup(self, *args, **options):
+        code, self.text, self.state = self.call(self.state, *args, **options)
         return code
 
     def each(self, check, cases):
@@ -204,6 +208,22 @@ class SetupTest(unittest.TestCase):
             self.assertFalse([d for d in did[first_secret:] if not d.startswith(("secret", "POST keys"))])
             self.assertEqual(self.run_setup("--check"), 0, self.text)
             self.assertEqual(self.state["did"], [])
+
+    def test_a_token_that_does_not_work_changes_nothing(self):
+        for token, why in (("good-\n\ntoken\n", "401 invalid"), ("\n", "no token"), ("", "no token")):
+            with self.subTest(token=token):
+                self.assertEqual(self.run_setup(token=token), 1)
+                self.assertIn(why, self.text)
+                self.assertEqual(self.state["did"], [])
+
+    def test_a_new_token_changes_only_the_token(self):
+        self.assertEqual(self.run_setup(), 0, self.text)
+        self.assertEqual(self.state["envs"]["gate-review"]["secrets"], {"CLAUDE_CODE_OAUTH_TOKEN": "good-token"})
+        self.assertEqual(self.run_setup("--token", token="bad\n\n"), 1)
+        self.assertEqual(self.state["did"], [])
+        self.assertEqual(self.run_setup("--token"), 0, self.text)
+        self.assertEqual(self.state["did"], ["secret gate-review"])
+        self.assertNotIn("good-", self.text)
 
     def test_old_runs_are_gone_before_the_key_exists(self):
         self.assertEqual(self.run_setup(), 0, self.text)

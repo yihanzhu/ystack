@@ -2,21 +2,22 @@
 # Turns the merge gate on for one new repository, or checks that it is on.
 #
 #   scripts/gate-setup.sh OWNER/NAME          the owner runs it once, on their own computer
+#   scripts/gate-setup.sh --token OWNER/NAME  the owner gives a new reviewer token, once a year
 #   scripts/gate-setup.sh --check OWNER/NAME  only reads; exit 0 when the gate is on
 #
-# It needs a gh login with admin rights on the repository. Agents never run it without
+# It needs a gh login with admin rights on the repository. Agents run it only with
 # --check. Main must already hold the files of template/.github, and also .github/ci.sh and
 # SPEC.md, because after this only the gate can write main. Run `claude setup-token`
-# first: the script asks for that token.
+# first: the script asks for that token, and tries it before it changes anything.
 #
 # The key that can write main exists only as a secret in GitHub. Each run removes every key
 # that can write, makes a new one, and deletes the old workflow runs. After a stop in the
 # middle, run it again.
 set -euo pipefail
 
-usage() { echo "usage: setup.sh [--check] OWNER/NAME" >&2; exit 2; }
-check_only=false
-[ "${1:-}" != --check ] || { check_only=true; shift; }
+usage() { echo "usage: gate-setup.sh [--check | --token] OWNER/NAME" >&2; exit 2; }
+mode=all
+case "${1:-}" in --check | --token) mode=$1; shift ;; esac
 [ $# -eq 1 ] || usage
 repo=$1
 [[ $repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || usage
@@ -114,14 +115,38 @@ check_secrets() {
   expect "no secret is open to all workflows" 0 "$(api "repos/$repo/actions/secrets" --jq .total_count || true)"
 }
 
-if $check_only; then
+if [ "$mode" = --check ]; then
   check_repo; check_files; check_locks; check_environments; check_secrets
   expect "no workflow run is older than the lock" 0 "$(old_runs)"
   exit "$bad"
 fi
 
-check_repo; check_files
+check_repo
+[ "$mode" = --token ] || check_files
 [ "$bad" = 0 ] || stop "nothing changed. Correct the lines marked BAD, then run this again."
+folder=$(mktemp -d)
+trap 'rm -rf "${folder:?}"' EXIT
+
+# A terminal can break the long token into lines, so an empty line ends it. The trial uses
+# the model of the gate. The token never becomes an argument, because other users see those.
+echo "Paste the token that 'claude setup-token' printed. Then press Return twice. It stays hidden."
+token=
+while IFS= read -rs line && [ -n "$line" ]; do token+=$line; done
+token=$(printf %s "$token" | tr -d '[:space:]')
+[ -n "$token" ] || stop "no token. Nothing changed."
+echo "Trying the token..."
+model=$(sed -n 's/^MODEL = "\(.*\)"$/\1/p' "$template/.github/gate/gate.py")
+# shellcheck disable=SC2016 # The inner bash reads the token.
+answer=$(printf '%s\nAnswer with the word ok.\n' "$token" | env -i PATH="$PATH" HOME="$folder" bash -c '
+  IFS= read -r CLAUDE_CODE_OAUTH_TOKEN; export CLAUDE_CODE_OAUTH_TOKEN; cd "$HOME" || exit 1
+  exec claude -p --safe-mode --tools "" --no-session-persistence --model "$0"' "$model" 2> /dev/null) \
+  || stop "the token does not work, so nothing changed. Claude says: ${answer:-nothing}"
+set_token() { printf %s "$token" | gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo "$repo" --env gate-review; }
+if [ "$mode" = --token ]; then
+  set_token
+  echo "The reviewer of $repo has a new token."
+  exit 0
+fi
 
 # 1. Lock main, and take away each key that can write it.
 for name in gate-always gate-locked; do
@@ -191,8 +216,6 @@ for ((try = 0; ; try++)); do
 done
 
 # 6. Make the key and set the secrets.
-folder=$(mktemp -d)
-trap 'rm -rf "${folder:?}"' EXIT
 ssh-keygen -q -t ed25519 -N '' -C merge-gate -f "$folder/key"
 api --method POST "repos/$repo/keys" --silent -f title="merge gate" -f key="$(cat "$folder/key.pub")" -F read_only=false
 for name in gate-land gate-owner; do
@@ -200,8 +223,7 @@ for name in gate-land gate-owner; do
 done
 rm -f "$folder/key"
 
-echo "Paste the token that 'claude setup-token' printed."
-gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo "$repo" --env gate-review
+set_token
 
 check_secrets
 [ "$bad" = 0 ] || stop "the gate is not on. Run this again."

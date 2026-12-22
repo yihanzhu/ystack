@@ -50,6 +50,7 @@ MAX_REVIEWS_PER_DAY = 40
 MAX_REASONS = 2000  # Characters of a review that the log keeps.
 MAX_TRIES = 3  # Reviews of one commit that did not end.
 ERROR_PAUSE = 3600  # Seconds before the next try. It doubles for the third.
+DOWN_PAUSE = 1800  # Seconds before any new review, after the reviewer did not work at all.
 MAX_VERDICT = 60_000  # Characters. A job cannot start with a much longer value.
 
 HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
@@ -63,6 +64,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 class Stop(Exception):
     """The gate cannot go on. Nothing merges."""
+
+
+class Down(Stop):
+    """The model gave no answer to anybody: the sign-in, the usage limit or the service failed."""
 
 
 class Refused(Exception):
@@ -308,16 +313,23 @@ def check_log(log, number, head, now):
         raise Refused("the review found problems in this commit")
     if ended & {"late", "clean", "owner"}:
         raise Refused("the PR or main changed during the review; push a new commit")
+    # A reviewer that is down is not the fault of a PR: all of them wait, and no try counts.
+    # Another PR then goes first, because the pause of one commit is longer.
+    down = [e for e in log if e["result"] == "down"]
+    if down and now - down[-1]["time"] < DOWN_PAUSE:
+        raise Waiting("the reviewer does not work now; the gate tries again later")
     # The gate also counts reviews that a cancelled run or a failed reviewer never ended.
     # Other PRs go on. The pause doubles, so that one commit cannot use up the reviewer.
     starts = [e["time"] for e in log if e["result"] == "started" and e["head"] == head]
-    if len(starts) >= MAX_TRIES:
+    tries = len(starts) - sum(e["head"] == head for e in down)
+    if tries >= MAX_TRIES:
         raise Refused(f"{MAX_TRIES} reviews of this commit did not end; push a new commit")
-    if starts and now - starts[-1] < ERROR_PAUSE * 2 ** (len(starts) - 1):
+    if starts and now - starts[-1] < ERROR_PAUSE * 2 ** max(tries - 1, 0):
         raise Waiting("the last review did not end; the gate tries again later")
     if sum(e["pr"] == number and e["result"] == "blocked" for e in log) >= MAX_BLOCKED:
         raise Refused(f"the PR is stuck: {MAX_BLOCKED} reviews found problems")
-    if sum(e["result"] == "started" and now - e["time"] < 86400 for e in log) >= MAX_REVIEWS_PER_DAY:
+    today = [e["result"] for e in log if now - e["time"] < 86400]
+    if today.count("started") - today.count("down") >= MAX_REVIEWS_PER_DAY:
         raise Waiting("the gate used its reviews for today")
 
 
@@ -417,7 +429,11 @@ def run_reviewer(text):
     except ValueError:
         raise Stop(f"the reviewer gave no JSON (exit {done.returncode})") from None
     if done.returncode or answer.get("is_error") is not False:
-        raise Stop(f"the reviewer failed (exit {done.returncode})")
+        status, why = answer.get("api_error_status"), str(answer.get("result"))[:300]
+        # A PR can cause the other codes, for example with a text that is too long.
+        if answer.get("terminal_reason") == "api_error" and (status in (None, 401, 403, 429) or status >= 500):
+            raise Down(why)
+        raise Stop(f"the reviewer failed (exit {done.returncode}): {why}")
     if not isinstance(answer.get("structured_output"), dict):
         raise Stop("the reviewer gave no answer in the right form")
     return answer["structured_output"]
@@ -527,9 +543,15 @@ def review(number, head, base):
     commit = check_shape(head, base)
     files = read_files(base, head)
     check_files(files)
-    verdict = json.dumps(run_reviewer(review_input(number, head, base, files, commit)))
-    if len(verdict) > MAX_VERDICT:
-        raise Stop("the answer is too long")
+    try:
+        verdict = json.dumps({"answer": run_reviewer(review_input(number, head, base, files, commit))})
+        if len(verdict) > MAX_VERDICT:
+            raise Stop("the answer is too long")
+    except (Stop, subprocess.TimeoutExpired) as e:
+        # The next job writes the cause in the log.
+        why = "the reviewer took too long" if isinstance(e, subprocess.TimeoutExpired) else str(e)
+        output(verdict=json.dumps({"down" if isinstance(e, Down) else "error": why}))
+        raise Stop(why) from None
     say(f"PR {number}: the reviewer answered")
     output(verdict=verdict)
 
@@ -563,11 +585,12 @@ def land(number, head, base):
     fetch(head, depth=2)
     fetch(base)
     files = read_files(base, head)
-    try:
-        verdict = json.loads(os.environ.get("VERDICT") or "null")
-    except ValueError:
-        verdict = None
-    result, reasons = judge(verdict, head, base, files)
+    verdict = json.loads(os.environ.get("VERDICT") or '{"error": "the review job gave no answer"}')
+    result = next((name for name in ("down", "error") if name in verdict), None)
+    if result:
+        reasons = [verdict[result]]
+    else:
+        result, reasons = judge(verdict["answer"], head, base, files)
     if result == "clean":
         try:
             live_checks(number, head, base)
@@ -584,11 +607,12 @@ def land(number, head, base):
             result, reasons = "late", [f"The review is clean, but main did not take the change: {e}"]
     record(number, head, base, result, reasons)
     say("\n".join([f"PR {number}: {result}", *reasons]))
-    report(head, "error" if result == "error" else "failure",
+    report(head, "error" if result in ("down", "error") else "failure",
            {"blocked": "The review found problems. A comment lists them.",
-            "late": "The PR or main changed during the review. Push a new commit."}.get(
+            "late": "The PR or main changed during the review. Push a new commit.",
+            "down": f"The reviewer does not work now. The gate tries again later. {reasons[0]}"}.get(
                 result, "The review did not end. The gate tries again later."))
-    if result != "error":
+    if result in ("blocked", "late"):
         comment(number, head, reasons)
 
 
