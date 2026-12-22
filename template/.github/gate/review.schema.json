@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["head", "base", "files", "findings", "inside_spec", "tests_weakened", "steers_reviewer"],
+  "properties": {
+    "head": { "type": "string" },
+    "base": { "type": "string" },
+    "files": { "type": "array", "items": { "type": "string" } },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "problem"],
+        "properties": { "file": { "type": "string" }, "problem": { "type": "string" } }
+      }
+    },
+    "inside_spec": { "type": "boolean" },
+    "tests_weakened": { "type": "boolean" },
+    "steers_reviewer": { "type": "boolean" }
+  }
+}

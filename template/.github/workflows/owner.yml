@@ -1,0 +1,65 @@
+name: owner
+run-name: "Owner change: PR ${{ inputs.pr }}"
+
+# The only way to change a protected file, such as the gate, CI, the spec or the rules
+# for agents. It shows the change and then waits for the owner. The owner opens the run
+# in the browser, reads the list of files, and approves it. The rules on main stay on.
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Number of the PR
+        required: true
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  show:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      head: ${{ steps.show.outputs.head }}
+      base: ${{ steps.show.outputs.base }}
+    steps:
+      - &get_gate
+        name: Get the gate from main
+        run: |
+          git init --quiet .
+          git fetch --quiet --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --quiet FETCH_HEAD -- .github
+      - name: Show the change
+        id: show
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+        run: python3 -I .github/gate/gate.py owner-show "$PR"
+
+  # Starts only after the owner approves it. It lands the exact commit that `show` read.
+  land:
+    needs: show
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: gate-owner
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - *get_gate
+      - name: Move main
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GATE_KEY: ${{ secrets.GATE_KEY }}
+          PR: ${{ inputs.pr }}
+          HEAD: ${{ needs.show.outputs.head }}
+          BASE: ${{ needs.show.outputs.base }}
+        run: python3 -I .github/gate/gate.py owner-land "$PR" "$HEAD" "$BASE"
