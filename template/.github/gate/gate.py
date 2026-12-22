@@ -197,12 +197,14 @@ BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uff
 def odd_character(text, allowed=""):
     """Finds a character that a reader does not see: it can hide code, data or an order."""
     for i, c in enumerate(text):
+        if c == "\r" and text[i + 1:i + 2] != "\n":
+            return "U+000D"  # Python and YAML start a new line here, but a page in a browser does not.
         if c in allowed or not (c == "\ufe0f" or BLANK.match(c) or unicodedata.category(c) in
                                 ("Cf", "Cc", "Zl", "Zp", "Co", "Cn", "Cs")):
             continue
         # In text, these two join the parts of an emoji, and "1", U+FE0F, U+20E3 is a keycap.
         before, after = text[i - 1:i], text[i + 1:i + 2]
-        emoji = before in ("\u203c", "\u2049") or (
+        emoji = (before and before in "\u203c\u2049\u2139\u3030\u303d") or (
             before > "\x7f" and unicodedata.category(before) in ("So", "Sk", "Sm"))
         if allowed and ((c in "\u200d\ufe0f" and emoji) or (c == "\u200d" and before == "\ufe0f")
                         or (c == "\ufe0f" and before and before in "#*0123456789" and after == "\u20e3")):
@@ -288,7 +290,7 @@ def check_ci(head):
             if r["head_sha"] == head and r["event"] == "push" and r["path"] == CI
             and (r.get("head_repository") or {}).get("full_name") == REPO]
     if not runs:
-        raise Waiting("CI has no run for this commit yet")
+        raise Waiting("CI has no run for this commit; when none starts, push a new commit")
     newest = max(runs, key=lambda r: r["id"])
     if newest["status"] != "completed":
         raise Waiting("CI still runs")
@@ -323,7 +325,8 @@ def check_log(log, number, head, now):
     starts = [e["time"] for e in log if e["result"] == "started" and e["head"] == head]
     tries = len(starts) - sum(e["head"] == head for e in down)
     if tries >= MAX_TRIES:
-        raise Refused(f"{MAX_TRIES} reviews of this commit did not end; push a new commit")
+        why = [e["reasons"] for e in log if e["head"] == head and e["result"] == "error"][-1:]
+        raise Refused(" ".join([f"{MAX_TRIES} reviews of this commit did not end; push a new commit.", *why]))
     if starts and now - starts[-1] < ERROR_PAUSE * 2 ** max(tries - 1, 0):
         raise Waiting("the last review did not end; the gate tries again later")
     if sum(e["pr"] == number and e["result"] == "blocked" for e in log) >= MAX_BLOCKED:
@@ -430,8 +433,9 @@ def run_reviewer(text):
         raise Stop(f"the reviewer gave no JSON (exit {done.returncode})") from None
     if done.returncode or answer.get("is_error") is not False:
         status, why = answer.get("api_error_status"), str(answer.get("result"))[:300]
-        # A PR can cause the other codes, for example with a text that is too long.
-        if answer.get("terminal_reason") == "api_error" and (status in (None, 401, 403, 429) or status >= 500):
+        # A PR can cause all other failures, for example with a text that the model refuses.
+        if status in (401, 403, 429) or (status or 0) >= 500 or answer.get("api_error") in (
+                "connection_failed", "overloaded", "rate_limited", "server_error"):
             raise Down(why)
         raise Stop(f"the reviewer failed (exit {done.returncode}): {why}")
     if not isinstance(answer.get("structured_output"), dict):
@@ -610,23 +614,26 @@ def land(number, head, base):
     report(head, "error" if result in ("down", "error") else "failure",
            {"blocked": "The review found problems. A comment lists them.",
             "late": "The PR or main changed during the review. Push a new commit.",
-            "down": f"The reviewer does not work now. The gate tries again later. {reasons[0]}"}.get(
-                result, "The review did not end. The gate tries again later."))
+            "down": f"The reviewer does not work now. The gate tries again later. {reasons[0]}",
+            "error": f"The review did not end. The gate tries again later. {reasons[0]}"}[result])
     if result in ("blocked", "late"):
         comment(number, head, reasons)
 
 
-def warnings(head, files):
+def warnings(base, head, files):
     """Names what the owner does not see on the page of the change. The owner decides."""
+    diff = git("diff-tree", "-r", "-p", "--no-renames", base, head)
+    if len(files) > 300 or len(diff) > 1_000_000 or diff.count(b"\n") > 20_000:
+        yield "WARNING: GitHub does not show all of a change of this size. Ask for a smaller one."
     texts = [("the commit message", git("cat-file", "commit", head))]
     for f in files:
         if f["mode"] in ("100644", "100755") and int(git("cat-file", "-s", f["blob"])) <= MAX_INPUT_BYTES:
-            texts.append((f["path"], git("cat-file", "blob", f["blob"])))
+            texts.append((json.dumps(f["path"]), git("cat-file", "blob", f["blob"])))
         elif f["status"] != "D":
-            yield f"WARNING: {f['path']} is large, or it is no normal file"
+            yield f"WARNING: {json.dumps(f['path'])} is large, or it is no normal file"
     for name, data in texts:
         try:
-            odd = odd_character(name) or odd_character(data.decode("utf-8"), allowed="\n\t\r")
+            odd = odd_character(data.decode("utf-8"), allowed="\n\t\r")
         except UnicodeDecodeError:
             odd = "bytes that are not text"
         if odd:
@@ -641,10 +648,11 @@ def owner_show(number):
     # Git also lists each folder of a changed file. Only a folder with no such file says something.
     files = [f for f in files if f["mode"] != "040000"
              or not any(g["path"].startswith(f["path"] + "/") for g in files)]
+    files.sort(key=lambda f: not is_protected(f["path"]))
     lines = [f"PR {number}, commit {head}, on main {base}",
              f"Read all of it: https://github.com/{REPO}/compare/{base}...{head}"]
     lines += [f"{f['status']} {f['mode']} {json.dumps(f['path'])}" for f in files]
-    lines += warnings(head, files)
+    lines += warnings(base, head, files)
     say("\n".join(lines))
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
         f.write(f"[Read the exact change](https://github.com/{REPO}/compare/{base}...{head})\n\n"

@@ -77,14 +77,17 @@ jobs:
       deployment: false
     permissions: {}
     outputs:
-      verdict: ${{ steps.review.outputs.verdict }}
+      verdict: ${{ steps.review.outputs.verdict || steps.get.outputs.verdict }}
     steps:
       - *get_gate
       - name: Get the reviewer
+        id: get
         env:
           VERSION: "2.1.336"
           SHA256: 5d3404165dbce2799e52375361a3704151c927cdb1c7d2b42ec7847aa21f26da
         run: |
+          # No PR causes a failure here, so the gate then pauses and counts it for none.
+          trap 'echo "verdict={\"down\": \"the reviewer program did not arrive\"}" >> "$GITHUB_OUTPUT"' ERR
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/claude" \
             "https://downloads.claude.ai/claude-code-releases/$VERSION/linux-x64/claude"
           echo "$SHA256  $RUNNER_TEMP/claude" | sha256sum -c -

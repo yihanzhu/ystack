@@ -34,6 +34,10 @@ expect() { # NAME WANT GOT
   if [ -n "$2" ] && [ "$2" = "$3" ]; then echo "ok   $1"; else echo "BAD  $1: want '$2', got '$3'"; bad=1; fi
 }
 stop() { echo "gate-setup.sh: $1" >&2; exit 1; }
+for tool in gh git ssh-keygen claude; do
+  [ "$mode" != --check ] || [ "$tool" = gh ] || [ "$tool" = git ] || continue
+  command -v "$tool" > /dev/null || stop "this computer has no command $tool. Nothing changed."
+done
 repo=$(api "repos/$repo" --jq .full_name) || stop "cannot read $1."
 
 refs='["refs/heads/gate-log","refs/heads/main"]'
@@ -76,6 +80,32 @@ check_repo() {
   expect "the default branch is main" main "$(api "repos/$repo" --jq .default_branch || true)"
 }
 # Main must hold exactly these gate files and no other workflow.
+# These can stop the gate, or make it unsafe, after the setup did all its own parts.
+other_rules() { # BRANCH
+  local ours
+  ours=$(api --paginate "repos/$repo/rulesets?per_page=100" \
+    --jq '.[] | select(.name == "gate-locked" or .name == "gate-always") | .id' | tr '\n' ',') || return 0
+  api "repos/$repo/rules/branches/$1?per_page=100" \
+    --jq "[.[] | select(.ruleset_id as \$id | [${ours%,}] | index(\$id) | not) | .type] | tojson" || true
+}
+check_surroundings() {
+  local name
+  expect "GitHub Actions is on" true "$(api "repos/$repo/actions/permissions" --jq .enabled || true)"
+  expect "no secret is open to all workflows" 0 "$(api "repos/$repo/actions/secrets" --jq .total_count || true)"
+  for name in main gate-log; do
+    expect "$name has no other rule" '[]' "$(other_rules "$name")"
+  done
+  # shellcheck disable=SC2016 # GitHub fills in $o and $n.
+  expect "no branch has the older kind of protection" 0 "$(api graphql -f o="${repo%%/*}" -f n="${repo##*/}" \
+    -f query='query($o:String!,$n:String!){repository(owner:$o,name:$n){branchProtectionRules{totalCount}}}' \
+    --jq .data.repository.branchProtectionRules.totalCount || true)"
+}
+check_workflows() {
+  local file
+  for file in ci.yml gate.yml owner.yml; do
+    expect "the workflow $file is on" active "$(api "repos/$repo/actions/workflows/$file" --jq .state || true)"
+  done
+}
 check_files() {
   local file dir
   for file in gate/gate.py gate/review.md gate/review.schema.json workflows/ci.yml workflows/gate.yml workflows/owner.yml; do
@@ -104,25 +134,38 @@ check_environments() {
     --jq '"\(.default_workflow_permissions) \(.can_approve_pull_request_reviews)"' || true)"
 }
 check_secrets() {
-  local name want
+  local name want made
   expect "one deploy key can write" 1 "$(write_keys | grep -c . || true)"
+  # An interrupted setup can leave the secret of a key that is gone. All these times are UTC.
+  made=$(api --paginate "repos/$repo/keys?per_page=100" --jq '.[] | select(.read_only == false) | .created_at' || true)
+  for name in gate-land gate-owner; do
+    want=$(api "repos/$repo/environments/$name/secrets/GATE_KEY" --jq .updated_at || true)
+    [ -z "$made" ] || [ -z "$want" ] || [[ $want < $made ]] || want=newer
+    expect "$name holds the key that can write" newer "$want"
+  done
   for name in gate-review gate-land gate-owner; do
     want='["GATE_KEY"]'
     [ "$name" != gate-review ] || want='["CLAUDE_CODE_OAUTH_TOKEN"]'
     expect "$name holds one secret" "$want" \
       "$(api "repos/$repo/environments/$name/secrets" --jq '[.secrets[].name] | tojson' || true)"
   done
-  expect "no secret is open to all workflows" 0 "$(api "repos/$repo/actions/secrets" --jq .total_count || true)"
 }
 
 if [ "$mode" = --check ]; then
-  check_repo; check_files; check_locks; check_environments; check_secrets
+  check_repo; check_files; check_surroundings; check_workflows; check_locks; check_environments; check_secrets
   expect "no workflow run is older than the lock" 0 "$(old_runs)"
   exit "$bad"
 fi
 
 check_repo
-[ "$mode" = --token ] || check_files
+if [ "$mode" = all ]; then
+  check_files; check_surroundings
+  names=$(api "repos/$repo/environments?per_page=100" --jq '.environments[].name | select(startswith("gate-"))')
+  for name in $names; do
+    expect "$name holds no other secret" '[]' "$(api "repos/$repo/environments/$name/secrets" \
+      --jq '[.secrets[].name | select(. != "GATE_KEY" and . != "CLAUDE_CODE_OAUTH_TOKEN")] | tojson' || true)"
+  done
+fi
 [ "$bad" = 0 ] || stop "nothing changed. Correct the lines marked BAD, then run this again."
 folder=$(mktemp -d)
 trap 'rm -rf "${folder:?}"' EXIT
@@ -139,8 +182,8 @@ model=$(sed -n 's/^MODEL = "\(.*\)"$/\1/p' "$template/.github/gate/gate.py")
 # shellcheck disable=SC2016 # The inner bash reads the token.
 answer=$(printf '%s\nAnswer with the word ok.\n' "$token" | env -i PATH="$PATH" HOME="$folder" bash -c '
   IFS= read -r CLAUDE_CODE_OAUTH_TOKEN; export CLAUDE_CODE_OAUTH_TOKEN; cd "$HOME" || exit 1
-  exec claude -p --safe-mode --tools "" --no-session-persistence --model "$0"' "$model" 2> /dev/null) \
-  || stop "the token does not work, so nothing changed. Claude says: ${answer:-nothing}"
+  exec claude -p --safe-mode --tools "" --no-session-persistence --model "$0"' "$model" 2> "$folder/problem") \
+  || stop "the trial of the token failed, so nothing changed. Claude says: ${answer:-$(tail -3 "$folder/problem")}"
 set_token() { printf %s "$token" | gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo "$repo" --env gate-review; }
 if [ "$mode" = --token ]; then
   set_token
@@ -186,6 +229,12 @@ JSON
   fi
 done
 
+# GitHub turns a workflow with a schedule off when a repository is quiet for 60 days.
+for file in ci.yml gate.yml owner.yml; do
+  state=$(api "repos/$repo/actions/workflows/$file" --jq .state)
+  [ "$state" = active ] || api --method PUT "repos/$repo/actions/workflows/$file/enable" --silent
+done
+
 # 3. Only the gate makes the log. A log from before the first key is not from the gate.
 log=$(api "repos/$repo/git/matching-refs/heads/gate-log" --jq '.[] | select(.ref == "refs/heads/gate-log") | .ref')
 have=$(api "repos/$repo/environments/gate-land/secrets" --jq '.secrets[].name')
@@ -194,7 +243,7 @@ if [ -n "$log" ] && [ -z "$have" ]; then
 fi
 
 # 4. Read all of it back. No secret goes in before each part is right.
-check_files; check_locks; check_environments
+check_files; check_surroundings; check_workflows; check_locks; check_environments
 expect "no key can write main yet" none "$(keys=$(write_keys) && echo "${keys:-none}")"
 [ "$bad" = 0 ] || stop "main is locked, and no key was set. To change a file on main, first delete the rule set gate-locked. Then run this again."
 
@@ -226,5 +275,6 @@ rm -f "$folder/key"
 set_token
 
 check_secrets
-[ "$bad" = 0 ] || stop "the gate is not on. Run this again."
+[ "$bad" = 0 ] || stop "the gate is not ready. Correct the lines marked BAD, then run this again."
 echo "The merge gate is on for $repo."
+echo "Each PR that is open now needs a new commit, because its old CI run is gone."

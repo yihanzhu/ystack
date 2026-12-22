@@ -1,15 +1,18 @@
 """Tests scripts/gate-setup.sh with a fake gh that keeps the state of one repository.
 
-tests/gate-setup.test.sh runs this file. The same file is also the fake gh.
+tests/gate.test.sh runs this file. The fake gh sends each call to this process, because
+one Python for each of the many calls takes minutes.
 """
 
 import concurrent.futures
 import copy
 import json
 import os
+import socketserver
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 sys.dont_write_bytecode = True
@@ -19,33 +22,64 @@ FILES = ["gate/gate.py", "gate/review.md", "gate/review.schema.json",
          "workflows/ci.yml", "workflows/gate.yml", "workflows/owner.yml"]
 
 
-def fake_gh(args):
-    """Answers the calls that gate-setup.sh makes. It writes each change into state["did"]."""
-    path = os.environ["FAKE_STATE"]
-    with open(path, encoding="utf-8") as f:
-        s = json.load(f)
+FAKE_GH = """#!/bin/bash
+data=
+case " $* " in *" --input "* | " secret "*) data=$(cat) ;; esac
+exec 3<> "/dev/tcp/127.0.0.1/$FAKE_PORT"
+printf '%s\\0' "$#" "$FAKE_STATE" "$@" "$data" >&3
+read -r code <&3
+cat <&3
+exit "$code"
+"""
 
+
+class Done(Exception):
+    """The fake gh ends with this exit code and this text."""
+
+
+class Server(socketserver.StreamRequestHandler):
+    states = {}
+
+    def handle(self):
+        def field():
+            text = b""
+            while not text.endswith(b"\0"):
+                text += self.rfile.read(1)
+            return text[:-1].decode()
+        count = int(field())
+        state, *args = [field() for _ in range(count + 1)]
+        try:
+            fake_gh(self.states[state], args, field())
+        except Done as e:
+            self.wfile.write(f"{e.args[0]}\n{e.args[1]}".encode())
+
+
+def fake_gh(s, args, data):
+    """Answers the calls that gate-setup.sh makes. It writes each change into state["did"]."""
     def finish(answer=None, code=0):
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(s, f)
         text = json.dumps(answer)
         if code == 0 and jq is not None:
             text = subprocess.run(["jq", "-r", jq], input=text, stdout=subprocess.PIPE, text=True, check=True).stdout
-        if answer is not None and not silent:
-            print(text, end="")
-        sys.exit(code)
+        raise Done(code, "" if answer is None or silent else text)
 
     def change(what):
         if s.get("stop_after") is not None and len(s["did"]) >= s["stop_after"]:
             finish({"message": "stopped"}, 1)
         s["did"].append(what)
 
+    def now():
+        s["next"] += 1
+        return f"2026-01-01T{s['next'] // 3600:02}:{s['next'] // 60 % 60:02}:{s['next'] % 60:02}Z"
+
     jq, silent, method, fields, url = None, False, "GET", {}, None
     if args[0] == "secret":
         name, env = args[2], args[args.index("--env") + 1]
         change(f"secret {env}")
-        value = sys.stdin.read()
-        s["envs"][env]["secrets"][name] = value if name == "CLAUDE_CODE_OAUTH_TOKEN" else len(value)
+        value = data
+        assert value.strip()
+        # For the key, it keeps which deploy key the secret belongs to.
+        s["envs"][env]["secrets"][name] = value if name != "GATE_KEY" else s["keys"][-1]["id"]
+        s["envs"][env].setdefault("times", {})[name] = now()
         finish()
     rest = iter(args[1:])
     for a in rest:
@@ -63,13 +97,15 @@ def fake_gh(args):
         elif a != "--paginate":
             url = a
     if "--input" in args:
-        fields = json.load(sys.stdin)
+        fields = json.loads(data)
     url, _, query = url.partition("?")
     s["calls"].append(f"{method} {url}")
     if s.get("fail") == f"{method} {url}":
         finish({"message": "Server Error"}, 1)
     if url.startswith("users/"):
         finish({"id": 7})
+    if url == "graphql":
+        finish({"data": {"repository": {"branchProtectionRules": {"totalCount": s["old_protection"]}}}})
     if not url.lower().startswith("repos/o/new"):
         finish({"message": "Not Found"}, 1)
     url = url[len("repos/o/new"):].strip("/")
@@ -82,7 +118,7 @@ def fake_gh(args):
             finish(kept)
         if method == "POST":
             s["next"] += 1
-            kept.append({**fields, field: s["next"]})
+            kept.append({**fields, field: s["next"], "created_at": now()})
         elif method == "PUT":
             next(k for k in kept if k["id"] == int(part[-1])).update(fields)
         elif method == "DELETE":
@@ -100,6 +136,14 @@ def fake_gh(args):
         if method == "GET" and len(part) == 2:
             finish({**next(r for r in s["rulesets"] if r["id"] == int(part[1])), "created_at": "2026-01-02T03:04:05.678Z"})
         items(s["rulesets"])
+    if part[0] == "rules":
+        finish([{"type": rule["type"], "ruleset_id": r["id"]} for r in s["rulesets"] for rule in r["rules"]])
+    if url == "actions/permissions":
+        finish({"enabled": s["actions"]})
+    if part[:2] == ["actions", "workflows"]:
+        if part[-1] == "enable":
+            s["workflows"][part[2]] = "active"
+        finish({"state": s["workflows"][part[2]]})
     if part[0] == "keys":
         fields = {**fields, "read_only": fields.get("read_only") != "false"} if method == "POST" else fields
         items(s["keys"])
@@ -107,7 +151,7 @@ def fake_gh(args):
         s["token"] = [fields["default_workflow_permissions"], False] if method == "PUT" else s["token"]
         finish({"default_workflow_permissions": s["token"][0], "can_approve_pull_request_reviews": s["token"][1]})
     if url == "actions/secrets":
-        finish({"total_count": 0})
+        finish({"total_count": s["open_secrets"]})
     if part[:2] == ["actions", "runs"]:
         if method == "GET":
             runs = [r for r in s["runs"] if "created=" not in query or r["old"]]
@@ -120,6 +164,8 @@ def fake_gh(args):
         finish({})
     if part[0] == "git":
         finish([{"ref": "refs/heads/gate-log"}] if s["log"] else [])
+    if url == "environments":
+        finish({"environments": [{"name": n} for n in ("Production", *s["envs"])]})
     if part[0] == "environments":
         if method == "PUT":
             env = s["envs"].setdefault(part[1], {"policies": [], "secrets": {}})
@@ -132,24 +178,35 @@ def fake_gh(args):
             finish({"deployment_branch_policy": env["policy"], "protection_rules": [
                 {"type": "branch_policy"}, {"type": "required_reviewers", "reviewers": [
                     {"reviewer": {"login": "o", "id": r["id"]}} for r in env["reviewers"]]}]})
+        if part[2] == "secrets" and len(part) == 4:
+            finish(*([{"updated_at": env["times"][part[3]]}] if part[3] in env["secrets"] else [{"message": "Not Found"}, 1]))
         if part[2] == "secrets":
             finish({"secrets": [{"name": n} for n in env["secrets"]]})
         if method == "GET":
             finish({"branch_policies": env["policies"]})
         items(env["policies"])
-    raise SystemExit(f"fake gh: no answer for {method} {url}")
+    raise AssertionError(f"fake gh: no answer for {method} {url}")
 
 
 class SetupTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Server)
+        cls.port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        cls.addClassCleanup(server.server_close)
+        cls.addClassCleanup(server.shutdown)
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.dir = scratch.name
         os.mkdir(self.dir + "/bin")
         with open(self.dir + "/bin/gh", "w", encoding="utf-8") as f:
-            f.write(f'#!/bin/bash\nexec python3 -I "{os.path.abspath(__file__)}" gh "$@"\n')
+            f.write(FAKE_GH)
         with open(self.dir + "/bin/claude", "w", encoding="utf-8") as f:
             f.write('#!/bin/bash\n[ "$CLAUDE_CODE_OAUTH_TOKEN" = "$(printf %s good-token)" ] && [ "$(cat)" ] && exit 0\n'
+                    '[ "$CLAUDE_CODE_OAUTH_TOKEN" = old-program ] && echo "unknown option" >&2 && exit 1\n'
                     'echo "401 invalid"; exit 1\n')
         for name in ("gh", "claude"):
             os.chmod(f"{self.dir}/bin/{name}", 0o755)
@@ -158,6 +215,8 @@ class SetupTest(unittest.TestCase):
                       "rulesets": [], "keys": [], "envs": {}, "token": ["write", True], "log": False,
                       "runs": [{"id": 3, "status": "in_progress", "old": True},
                                {"id": 2, "status": "completed", "old": True}],
+                      "workflows": {"ci.yml": "active", "gate.yml": "active", "owner.yml": "active"},
+                      "actions": True, "open_secrets": 0, "old_protection": 0,
                       "did": [], "calls": [], "next": 100}
 
     def sh(self, *args):
@@ -165,16 +224,15 @@ class SetupTest(unittest.TestCase):
 
     def call(self, state, *args, repo="o/new", token="good-\n  token\n\n"):
         """Runs the script on a copy of the state. It returns the exit code, the text and the new state."""
-        with tempfile.TemporaryDirectory(dir=self.dir) as folder:
-            path = folder + "/state.json"
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump({**state, "did": [], "calls": []}, f)
-            done = subprocess.run(["/bin/bash", SETUP, *args, repo], input=token, text=True, check=False,
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                  env={**os.environ, "PATH": f"{self.dir}/bin:{os.environ['PATH']}",
-                                       "FAKE_STATE": path, "GATE_SETUP_WAIT": "0"})
-            with open(path, encoding="utf-8") as f:
-                return done.returncode, done.stdout, json.load(f)
+        state = {**copy.deepcopy(state), "did": [], "calls": []}
+        name = str(id(state))
+        Server.states[name] = state
+        done = subprocess.run(["/bin/bash", SETUP, *args, repo], input=token, text=True, check=False,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              env={**os.environ, "PATH": f"{self.dir}/bin:{os.environ['PATH']}",
+                                   "FAKE_PORT": str(self.port), "FAKE_STATE": name, "GATE_SETUP_WAIT": "0"})
+        del Server.states[name]
+        return done.returncode, done.stdout, state
 
     def run_setup(self, *args, **options):
         code, self.text, self.state = self.call(self.state, *args, **options)
@@ -210,7 +268,7 @@ class SetupTest(unittest.TestCase):
             self.assertEqual(self.state["did"], [])
 
     def test_a_token_that_does_not_work_changes_nothing(self):
-        for token, why in (("good-\n\ntoken\n", "401 invalid"), ("\n", "no token"), ("", "no token")):
+        for token, why in (("good-\n\ntoken\n", "401 invalid"), ("old-program\n\n", "unknown option"), ("\n", "no token"), ("", "no token")):
             with self.subTest(token=token):
                 self.assertEqual(self.run_setup(token=token), 1)
                 self.assertIn(why, self.text)
@@ -247,6 +305,29 @@ class SetupTest(unittest.TestCase):
                 self.stops("nothing changed", changes=False)
         self.state.update(files=good, visibility="private")
         self.stops("nothing changed", changes=False)
+
+    def test_what_can_stop_the_gate_later_stops_the_setup_before_any_change(self):
+        clean = copy.deepcopy(self.state)
+        env = {"policy": {}, "reviewers": [], "policies": [], "secrets": {"DEPLOY": 1}}
+        other = {"id": 1, "name": "reviews", "rules": [{"type": "pull_request"}]}
+        for change, why in (({"actions": False}, "GitHub Actions is on"), ({"open_secrets": 1}, "open to all workflows"),
+                            ({"old_protection": 1}, "older kind of protection"),
+                            ({"rulesets": [other]}, r'main has no other rule: want .* got .\["pull_request"\]'),
+                            ({"envs": {"gate-review": env}}, "gate-review holds no other secret")):
+            with self.subTest(why=why):
+                self.state = {**copy.deepcopy(clean), **change}
+                self.assertEqual(self.run_setup(), 1)
+                self.assertRegex(self.text, "BAD  .*" + why)
+                self.assertIn("nothing changed", self.text)
+                self.assertEqual(self.state["did"], [])
+
+    def test_a_workflow_that_github_turned_off(self):
+        self.assertEqual(self.run_setup(), 0, self.text)
+        self.state["workflows"]["gate.yml"] = "disabled_inactivity"
+        self.assertEqual(self.run_setup("--check"), 1)
+        self.assertIn("BAD  the workflow gate.yml is on", self.text)
+        self.assertEqual(self.run_setup(), 0, self.text)
+        self.assertEqual(self.state["workflows"]["gate.yml"], "active")
 
     def test_a_log_that_the_gate_did_not_make(self):
         self.state["log"] = True
@@ -299,10 +380,25 @@ class SetupTest(unittest.TestCase):
             return None if (code, keys) == (0, 1) else text
         self.each(check, list(stops.values()))
 
+    def test_the_check_sees_a_second_setup_that_stopped(self):
+        self.assertEqual(self.run_setup(), 0, self.text)
+        first = copy.deepcopy(self.state)
+        self.assertEqual(self.run_setup(), 0, self.text)
+        did = self.state["did"]
+        stops = [did.index(d) for d in ("POST keys", "secret gate-land", "secret gate-owner", "secret gate-review")]
+
+        def check(stop):
+            code, text, state = self.call({**first, "stop_after": stop})
+            if code == 0:
+                return "it did not stop"
+            code, text, _ = self.call({**state, "stop_after": None}, "--check")
+            mine = {state["envs"][n]["secrets"]["GATE_KEY"] for n in ("gate-land", "gate-owner")}
+            works = mine == {k["id"] for k in state["keys"] if not k["read_only"]}
+            return None if (code == 0) == works else text
+        self.each(check, stops)
+
 
 if __name__ == "__main__":
-    if sys.argv[1] == "gh":
-        fake_gh(sys.argv[2:])
     part, parts = int(sys.argv[1]), int(sys.argv[2])
     names = [f"SetupTest.{name}" for name in unittest.defaultTestLoader.getTestCaseNames(SetupTest)]
     unittest.main(argv=[sys.argv[0], *names[part::parts]])

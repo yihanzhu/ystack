@@ -312,7 +312,8 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.tip("main"), second)
 
     def test_the_pause_doubles_and_the_tries_end(self):
-        errors = [{"time": t, "pr": 1, "head": "a", "result": r} for t in (0, 3600, 10800) for r in ("started", "error")]
+        errors = [{"time": t, "pr": 1, "head": "a", "result": r, "reasons": ""}
+                  for t in (0, 3600, 10800) for r in ("started", "error")]
         waits, stops = self.gate.Waiting, self.gate.Refused
         for tries, now, ends in ((1, 3599, waits), (1, 3600, None), (2, 10799, waits), (2, 10800, None),
                                  (3, 10**9, stops)):
@@ -352,6 +353,10 @@ class GateTest(unittest.TestCase):
             self.assertEqual(self.log()[-1]["result"], "error")
             self.assertRegex(self.log()[-1]["reasons"], why)
             self.assertNotIn("whole prompt", self.log()[-1]["reasons"])
+            self.assertRegex(self.posts[-1][1]["description"], why)
+        started = [{**e, "time": 0} for e in self.log() if e["pr"] == 1]
+        with self.assertRaisesRegex(self.gate.Refused, "push a new commit. no JSON"):
+            self.gate.check_log(started * 3, 1, started[0]["head"], 10**9)
 
     def test_a_github_failure_after_a_clean_review_is_no_verdict(self):
         head = self.pr()
@@ -506,6 +511,7 @@ class GateTest(unittest.TestCase):
                  ("app.py", "\u3164 = 1\n", "U+3164"), ("app.py", "x = '\U000e0101'\n", "U+E0101"),
                  ("app.py", "// ok\u2028evil()\n", "U+2028"), ("app.py", "x = '\ue000'\n", "U+E000"),
                  ("app.py", "x = 'a\ufe0f'\n", "U+FE0F"), ("app.py", "ok1\ufe0f = True\n", "U+FE0F"),
+                 ("app.py", "# fine\revil()\n", "U+000D"), ("app.py", "x = 1\r", "U+000D"),
                  ("app.py", "a1\u200d = 1\n", "U+200D"), ("app.py", "x = '+\ufe0f'\n", "U+FE0F"),
                  ("app.py", "x = '\u2764\ufe0f\ufe0f'\n", "U+FE0F"), ("app.py", "a\u200db = 1\n", "U+200D"),
                  ("d" * 200 + "/" + "e" * 200 + "/" + "f" * 200, "x\n", "file name"),
@@ -515,8 +521,8 @@ class GateTest(unittest.TestCase):
             with self.subTest(path=path, why=why):
                 self.pr({path: text})
                 self.refused(why)
-        emoji = "\U0001f469\U0001f3fd\u200d\U0001f4bb \u2764\ufe0f\u200d\U0001f525 1\ufe0f\u20e3 \u2194\ufe0f"
-        self.pr({"app.py": f"x = '{emoji}'\n"}, ci=None)
+        emoji = "\U0001f469\U0001f3fd\u200d\U0001f4bb \u2764\ufe0f\u200d\U0001f525 1\ufe0f\u20e3 \u2194\ufe0f \u2139\ufe0f"
+        self.pr({"app.py": f"x = '{emoji}'\r\n"}, ci=None)
         self.refused("no run")  # An emoji is fine: only CI is missing.
         self.assertIn("\u2764<U+FE0F><U+200D>", self.gate.visible(emoji))
         self.pr({f"f{n}.txt": "x\n" for n in range(61)})
@@ -679,8 +685,8 @@ class GateTest(unittest.TestCase):
             self.gate.main(["owner-show", "1"])
         warnings = [line for line in shown.getvalue().split("\n") if "WARNING" in line]
         self.assertEqual(len(warnings), 2)
-        self.assertIn("AGENTS.md holds U+E0041", warnings[0])
-        self.assertIn("logo.png holds bytes that are not text", warnings[1])
+        self.assertIn('"AGENTS.md" holds U+E0041', warnings[0])
+        self.assertIn('"logo.png" holds bytes that are not text', warnings[1])
         self.assertIn('A 100644 ".github/gate/new.py"', shown.getvalue())
         self.assertNotIn("040000", shown.getvalue())
 
@@ -691,7 +697,17 @@ class GateTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as shown:
             self.gate.main(["owner-show", "1"])
         self.assertEqual(shown.getvalue().count("040000"), 1)
-        self.assertIn("WARNING: .github/new is large, or it is no normal file", shown.getvalue())
+        self.assertIn('WARNING: ".github/new" is large, or it is no normal file', shown.getvalue())
+
+    def test_the_owner_sees_the_protected_file_first_in_a_large_change(self):
+        self.pr({**{f"A{n}.txt": "x\n" for n in range(300)}, "SPEC.md": "New.\n", "B\nNo warning.txt": "a\rb\n"})
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            self.gate.main(["owner-show", "1"])
+        lines = shown.getvalue().split("\n")
+        self.assertIn('M 100644 "SPEC.md"', lines[2])
+        self.assertIn("gate: WARNING: GitHub does not show all of a change of this size. Ask for a smaller one.", lines)
+        self.assertIn('gate: WARNING: "B\\nNo warning.txt" holds U+000D, which a reader does not see', lines)
+        self.assertFalse([line for line in lines if line.startswith("gate: No warning")])
 
     def test_the_owner_route_needs_ci_and_one_commit(self):
         head = self.pr({"SPEC.md": "x\n"}, ci="failure")
@@ -754,11 +770,13 @@ class ReviewerTest(unittest.TestCase):
             self.assertEqual(type(caught.exception).__name__, "Stop")
 
     def test_only_a_failure_that_no_pr_can_cause_means_down(self):
-        for reason, status, name in (("api_error", 401, "Down"), ("api_error", 429, "Down"), ("api_error", 529, "Down"),
-                                     ("api_error", None, "Down"), ("api_error", 400, "Stop"), ("api_error", 413, "Stop"),
-                                     ("max_turns", None, "Stop")):
-            answer = {"is_error": True, "terminal_reason": reason, "api_error_status": status, "result": "The cause"}
-            with self.subTest(reason=reason, status=status), self.assertRaisesRegex(Exception, "The cause") as caught:
+        # The CLI gives no status when the model refuses, or when the answer or the text is too long.
+        for status, mark, name in ((401, None, "Down"), (429, None, "Down"), (529, None, "Down"),
+                                   (None, "connection_failed", "Down"), (None, None, "Stop"),
+                                   (None, "max_output_tokens", "Stop"), (400, None, "Stop"), (413, None, "Stop")):
+            answer = {"is_error": True, "terminal_reason": "api_error", "api_error_status": status,
+                      "api_error": mark, "result": "The cause"}
+            with self.subTest(status=status, mark=mark), self.assertRaisesRegex(Exception, "The cause") as caught:
                 self.run_fake(f"echo '{json.dumps(answer)}'; exit 1")
             self.assertEqual(type(caught.exception).__name__, name)
 

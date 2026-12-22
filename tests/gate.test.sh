@@ -4,9 +4,10 @@
 set -u
 root=$(git rev-parse --show-toplevel) || exit 1
 pids=() status=0
-for file in gate_test.py gate_setup_test.py; do
-  for part in 0 1 2 3 4; do
-    python3 -I "$root/tests/$file" "$part" 5 &
+for job in gate_test.py:5 gate_setup_test.py:3; do
+  parts=${job#*:}
+  for ((part = 0; part < parts; part++)); do
+    python3 -I "$root/tests/${job%:*}" "$part" "$parts" &
     pids+=($!)
   done
 done
