@@ -1,0 +1,146 @@
+name: gate
+
+# Looks at the open PRs and merges at most one. It takes nothing from the event, and it
+# runs only files from main. GitHub blocks pull_request_target in public repositories,
+# and workflow_run also runs main's version of this file. Somebody can start another
+# version on a branch, but the environments give a branch no secret.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: gate
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  pick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    outputs:
+      pr: ${{ steps.pick.outputs.pr }}
+      head: ${{ steps.pick.outputs.head }}
+      base: ${{ steps.pick.outputs.base }}
+    steps:
+      - &get_gate
+        name: Get the gate from main
+        run: |
+          git init --quiet .
+          git fetch --quiet --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --quiet FETCH_HEAD -- .github
+      - name: Pick a PR
+        id: pick
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/gate/gate.py pick
+
+  # Writes a line in the log before the gate pays for a review. So each review counts,
+  # also when somebody cancels the run, and no review starts when the key does not work.
+  claim:
+    needs: pick
+    if: needs.pick.outputs.pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: gate-land
+      deployment: false
+    permissions: {}
+    steps:
+      - *get_gate
+      - name: Write that a review starts
+        env:
+          GATE_KEY: ${{ secrets.GATE_KEY }}
+          PR: ${{ needs.pick.outputs.pr }}
+          HEAD: ${{ needs.pick.outputs.head }}
+          BASE: ${{ needs.pick.outputs.base }}
+        run: python3 -I .github/gate/gate.py claim "$PR" "$HEAD" "$BASE"
+
+  # Holds the reviewer's token, and no key that can write.
+  review:
+    needs: [pick, claim]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: gate-review
+      deployment: false
+    permissions: {}
+    outputs:
+      verdict: ${{ steps.review.outputs.verdict || steps.get.outputs.verdict }}
+    steps:
+      - *get_gate
+      - name: Get the reviewer
+        id: get
+        env:
+          VERSION: "2.1.336"
+          SHA256: 5d3404165dbce2799e52375361a3704151c927cdb1c7d2b42ec7847aa21f26da
+        run: |
+          # No PR causes a failure here, so the gate then pauses and counts it for none.
+          trap 'echo "verdict={\"down\": \"the reviewer program did not arrive\"}" >> "$GITHUB_OUTPUT"' ERR
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/claude" \
+            "https://downloads.claude.ai/claude-code-releases/$VERSION/linux-x64/claude"
+          echo "$SHA256  $RUNNER_TEMP/claude" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/claude"
+      - name: Review the change
+        id: review
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          PR: ${{ needs.pick.outputs.pr }}
+          HEAD: ${{ needs.pick.outputs.head }}
+          BASE: ${{ needs.pick.outputs.base }}
+        run: CLAUDE_BIN="$RUNNER_TEMP/claude" python3 -I .github/gate/gate.py review "$PR" "$HEAD" "$BASE"
+
+  # Records the result, and moves main when it is clean. It runs also when the review
+  # failed or was cancelled.
+  land:
+    needs: [pick, claim, review]
+    if: always() && needs.claim.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: gate-land
+      deployment: false
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+      statuses: write
+    steps:
+      - *get_gate
+      - name: Record the result and move main
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GATE_KEY: ${{ secrets.GATE_KEY }}
+          VERDICT: ${{ needs.review.outputs.verdict }}
+          PR: ${{ needs.pick.outputs.pr }}
+          HEAD: ${{ needs.pick.outputs.head }}
+          BASE: ${{ needs.pick.outputs.base }}
+        run: python3 -I .github/gate/gate.py land "$PR" "$HEAD" "$BASE"
+
+  # Starts the next run, because a second PR can be ready now. The chain ends when no PR is
+  # ready, or at the daily limit. After a pause, the writer of the PR starts this workflow.
+  next:
+    needs: land
+    if: always() && needs.land.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Look for the next PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/gate.yml/dispatches" \
+            -f ref=refs/heads/main

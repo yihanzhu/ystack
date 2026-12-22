@@ -51,10 +51,12 @@ fit in the limit of 10 PRs in `NORTH_STAR.md`.
 - Confirm that every machine with the kit ran `kit/install.sh` after #846. Then
   the removal of the parked yshifu command can leave `kit/install.sh` and its tests.
 - Before step 15, set the monthly spending limit, the accounts that the factory may use,
-  and whether product code is public. Private code needs a paid GitHub plan, because
-  a free one cannot enforce the merge gate there.
-- If the test in step 13 fails, give agents a GitHub token without Administration
-  write. Until then they keep the current admin-capable `gh` token.
+  and whether product code is public. The merge gate works only for public code: below
+  the Enterprise plan, GitHub has no owner approval for a run in a private repository.
+- To finish step 13, take the admin login off each computer where agents work, and give
+  agents a fine-grained GitHub token. It writes code, pull requests, issues, workflow
+  files and workflow runs. It has no access to administration, deployments, environments
+  or secrets. Then the test in step 13 runs with this token.
 
 ## Not planned
 

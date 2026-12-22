@@ -112,7 +112,8 @@ not ask.
   that step has no yes, and no agent asks for a second one.
 - **Agent access.** Before any PR merges without the owner, a test shows that the
   agents' access cannot change or bypass the merge gate, and cannot forge a review
-  result.
+  result. Agents never use a login that can administer a repository, or a browser where
+  the owner is signed in to GitHub.
 - **In the owner's name.** Agents write only in the factory codebase. They never post,
   send or publish anywhere else. In a public codebase, a spec or a report never quotes
   the owner's message. The checks that keep secrets and private details out of ystack
