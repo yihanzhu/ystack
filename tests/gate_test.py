@@ -472,14 +472,18 @@ class GateTest(unittest.TestCase):
         self.pr(commit=head)
         self.refused("only the owner changes that file")
 
-    def test_an_empty_folder_in_a_protected_place(self):
+    def commit_an_empty_folder(self):
+        """Adds .github/new with no file in it."""
         empty = self.sh("git", "hash-object", "-w", "-t", "tree", "--stdin", data=b"")
         inner = self.sh("git", "ls-tree", f"{self.main}:.github").encode() + f"\n040000 tree {empty}\tnew\n".encode()
         inner = self.sh("git", "mktree", data=inner)
         self.sh("git", "checkout", "-q", "-B", "work", self.commit({"b.py": "x\n"}, "b", self.main))
         outer = "\n".join(f"040000 tree {inner}\t.github" if line.endswith("\t.github") else line
                           for line in self.sh("git", "ls-tree", "HEAD").split("\n")) + "\n"
-        head = self.sh("git", "commit-tree", self.sh("git", "mktree", data=outer.encode()), "-p", self.main, "-m", "c")
+        return self.sh("git", "commit-tree", self.sh("git", "mktree", data=outer.encode()), "-p", self.main, "-m", "c")
+
+    def test_an_empty_folder_in_a_protected_place(self):
+        head = self.commit_an_empty_folder()
         self.sh("git", "push", "-q", self.origin, f"{head}:refs/heads/e")
         self.pr(commit=head)
         self.refused("only the owner changes that file")
@@ -669,13 +673,25 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.log()[-1]["result"], "owner")
 
     def test_the_owner_sees_a_warning_for_what_a_page_hides(self):
-        self.pr({"AGENTS.md": "Rules\n\U000e0041\u200b", "SPEC.md": "Fine.\n", "logo.png": b"\x89PNG\xff"})
+        self.pr({"AGENTS.md": "Rules\n\U000e0041\u200b", "SPEC.md": "Fine.\n", "logo.png": b"\x89PNG\xff",
+                 ".github/gate/new.py": "x = 1\n"})
         with contextlib.redirect_stdout(io.StringIO()) as shown:
             self.gate.main(["owner-show", "1"])
         warnings = [line for line in shown.getvalue().split("\n") if "WARNING" in line]
         self.assertEqual(len(warnings), 2)
         self.assertIn("AGENTS.md holds U+E0041", warnings[0])
         self.assertIn("logo.png holds bytes that are not text", warnings[1])
+        self.assertIn('A 100644 ".github/gate/new.py"', shown.getvalue())
+        self.assertNotIn("040000", shown.getvalue())
+
+    def test_the_owner_sees_a_folder_that_holds_no_file(self):
+        head = self.commit_an_empty_folder()
+        self.sh("git", "push", "-q", "-f", self.origin, f"{head}:refs/heads/pr1")
+        self.pr(commit=head)
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            self.gate.main(["owner-show", "1"])
+        self.assertEqual(shown.getvalue().count("040000"), 1)
+        self.assertIn("WARNING: .github/new is large, or it is no normal file", shown.getvalue())
 
     def test_the_owner_route_needs_ci_and_one_commit(self):
         head = self.pr({"SPEC.md": "x\n"}, ci="failure")

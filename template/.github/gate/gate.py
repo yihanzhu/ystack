@@ -623,7 +623,7 @@ def warnings(head, files):
         if f["mode"] in ("100644", "100755") and int(git("cat-file", "-s", f["blob"])) <= MAX_INPUT_BYTES:
             texts.append((f["path"], git("cat-file", "blob", f["blob"])))
         elif f["status"] != "D":
-            yield f"WARNING: {f['path']} is large, a link or a submodule"
+            yield f"WARNING: {f['path']} is large, or it is no normal file"
     for name, data in texts:
         try:
             odd = odd_character(name) or odd_character(data.decode("utf-8"), allowed="\n\t\r")
@@ -638,6 +638,9 @@ def owner_show(number):
     pr = api(f"/repos/{REPO}/pulls/{number}")
     head = check_pr(pr)
     files = live_checks(number, head, base, full=False)
+    # Git also lists each folder of a changed file. Only a folder with no such file says something.
+    files = [f for f in files if f["mode"] != "040000"
+             or not any(g["path"].startswith(f["path"] + "/") for g in files)]
     lines = [f"PR {number}, commit {head}, on main {base}",
              f"Read all of it: https://github.com/{REPO}/compare/{base}...{head}"]
     lines += [f"{f['status']} {f['mode']} {json.dumps(f['path'])}" for f in files]
