@@ -340,6 +340,7 @@ class GateTest(unittest.TestCase):
                 (log("started", "error"), 60, "review did not end; start the workflow gate again after 01:01 UTC. no answer"),
                 ([{**e, "head": "b"} for e in log("started", "down")], 60,
                  "not work now; start the workflow gate again after 00:31 UTC. no answer"),
+                (log("started", "down", "started"), 60, "did not end; start the workflow gate again after 01:01 UTC.$"),
                 (log("started", "down"), 60, "did not end; start the workflow gate again after 01:01 UTC. no answer"),
                 ([{**e, "head": "b"} for e in log("owner", *ended, start=7200)], 9000, "today; start the workflow gate again after 02:01 UTC.$"),
                 # An outage and the review before it leave the count together.

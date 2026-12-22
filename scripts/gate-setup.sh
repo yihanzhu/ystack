@@ -44,19 +44,20 @@ for tool in gh git ssh-keygen claude; do
 done
 # A terminal can break a long token into lines, so an empty line ends it. A token never
 # becomes an argument, because other users see those.
-read_token() { # WHAT
+read_token() { # WHAT START
   local line
   echo "Paste $1. Then press Return twice. It stays hidden."
   token=
   while IFS= read -rs line && [ -n "$line" ]; do token+=$line; done
   token=$(printf %s "$token" | tr -d '[:space:]')
   [ -n "$token" ] || stop "no token. Nothing changed."
+  [[ $token == "$2"* ]] || stop "this is another token, because it does not start with $2. Nothing changed."
 }
 export GH_HOST=github.com
 if ! api "repos/$repo/actions/permissions" --silent 2> /dev/null; then
   echo "This computer's login cannot read the settings of $repo. Open this page, choose only this repository, and make the token:"
   echo "https://github.com/settings/personal-access-tokens/new?name=gate-setup&target_name=${repo%%/*}&expires_in=1&administration=write&environments=write&actions=write&secrets=read&contents=read"
-  read_token "that token"
+  read_token "that token" github_pat_
   export GH_TOKEN=$token
   api "repos/$repo/actions/permissions" --silent || stop "this token cannot read the settings of $repo. Nothing changed."
 fi
@@ -80,7 +81,7 @@ old_runs() {
   [[ $since =~ ^[0-9T:-]+Z$ ]] || return 0
   api "repos/$repo/actions/runs?per_page=1&created=%3C%3D$since" --jq .total_count || true
 }
-write_keys() { api --paginate "repos/$repo/keys?per_page=100" --jq '.[] | select(.read_only == false) | .id'; }
+write_keys() { api --paginate "repos/$repo/keys?per_page=100" --jq ".[] | select(.read_only == false) | .$1"; } # FIELD
 ruleset_ids() { api --paginate "repos/$repo/rulesets?per_page=100" --jq ".[] | select(.name == \"$1\") | .id"; }
 ruleset() {
   local id
@@ -166,9 +167,9 @@ check_environments() {
 }
 check_secrets() {
   local name want made
-  expect "one deploy key can write" 1 "$(write_keys | grep -c . || true)"
+  expect "one deploy key can write" 1 "$(write_keys id | grep -c . || true)"
   # An interrupted setup can leave the secret of a key that is gone. All these times are UTC.
-  made=$(api --paginate "repos/$repo/keys?per_page=100" --jq '.[] | select(.read_only == false) | .created_at' || true)
+  made=$(write_keys created_at || true)
   for name in gate-land gate-owner; do
     want=$(api "repos/$repo/environments/$name/secrets/GATE_KEY" --jq .updated_at || true)
     [ -z "$made" ] || [ -z "$want" ] || [[ $want < $made ]] || want=newer
@@ -204,7 +205,7 @@ folder=$(mktemp -d)
 trap 'rm -rf "${folder:?}"' EXIT
 
 # The trial uses the model of the gate.
-read_token "the token that 'claude setup-token' printed"
+read_token "the token that 'claude setup-token' printed" sk-ant-
 echo "Trying the token..."
 model=$(sed -n 's/^MODEL = "\(.*\)"$/\1/p' "$template/.github/gate/gate.py")
 # shellcheck disable=SC2016 # The inner bash reads the token.
@@ -234,7 +235,7 @@ for name in gate-always gate-locked; do
  "conditions": {"ref_name": {"include": $refs, "exclude": []}}, "rules": $rules}
 JSON
 done
-keys=$(write_keys)
+keys=$(write_keys id)
 for id in $keys; do api --method DELETE "repos/$repo/keys/$id" --silent; done
 
 # 2. Set the environments: each secret works only in a run of the branch main.
@@ -272,7 +273,7 @@ fi
 
 # 4. Read all of it back. No secret goes in before each part is right.
 check_files; check_surroundings; check_workflows; check_locks; check_environments
-expect "no key can write main yet" none "$(keys=$(write_keys) && echo "${keys:-none}")"
+expect "no key can write main yet" none "$(keys=$(write_keys id) && echo "${keys:-none}")"
 [ "$bad" = 0 ] || stop "main is locked, and no key was set. To change a file on main, first delete the rule set gate-locked. Then run this again."
 
 # 5. Delete the runs that exist now. A run that still works is cancelled first.
@@ -292,9 +293,21 @@ for ((try = 0; ; try++)); do
   done <<< "$runs"
 done
 
-# 6. Make the key and set the secrets.
+# 6. Make the key and set the secrets. The owner adds the key on the website: GitHub can delete
+# a key that a token added, when that token goes away.
 ssh-keygen -q -t ed25519 -N '' -C merge-gate -f "$folder/key"
-api --method POST "repos/$repo/keys" --silent -f title="merge gate" -f key="$(cat "$folder/key.pub")" -F read_only=false
+key=$(cut -d ' ' -f 1,2 "$folder/key.pub")
+echo "Open https://github.com/$repo/settings/keys/new and give the key a title, such as merge gate."
+echo "Paste this line as the key, turn on 'Allow write access', and add the key:"
+echo "$key"
+for try in 1 2 3; do
+  echo "Then press Return here."
+  IFS= read -r || true
+  have=$(write_keys key)
+  [ "$have" != "$key" ] || break
+  echo "GitHub does not show this key as the only one with write access. To correct a key, delete it there and add it again."
+  [ "$try" -lt 3 ] || stop "the gate has no key. Each key with write access that is there can write main: delete it, or run this again."
+done
 for name in gate-land gate-owner; do
   gh secret set GATE_KEY --repo "$repo" --env "$name" < "$folder/key"
 done
@@ -303,6 +316,7 @@ rm -f "$folder/key"
 set_token
 
 check_secrets
+expect "the key is still the one that this run made" "$key" "$(write_keys key || true)"
 [ "$bad" = 0 ] || stop "the gate is not ready. Correct the lines marked BAD, then run this again."
 echo "The merge gate is on for $repo."
 echo "Each PR that is open now needs a new commit, because its old CI run is gone."

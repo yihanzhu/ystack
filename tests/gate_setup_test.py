@@ -33,6 +33,13 @@ exit "$code"
 """
 
 
+# The owner adds the key on the website. In the tests that happens as soon as the key exists.
+FAKE_KEYGEN = """#!/bin/bash
+PATH=${PATH#*:} ssh-keygen "$@" && "${0%/*}/gh" owner-adds "$(cut -d ' ' -f 1,2 "${@: -1}.pub")"
+exit 0
+"""
+
+
 class Done(Exception):
     """The fake gh ends with this exit code and this text."""
 
@@ -80,6 +87,16 @@ def fake_gh(s, args, data, login):
         # For the key, it keeps which deploy key the secret belongs to.
         s["envs"][env]["secrets"][name] = value if name != "GATE_KEY" else s["keys"][-1]["id"]
         s["envs"][env].setdefault("times", {})[name] = now()
+        if s["owner"] == "runs it twice" and env == "gate-review":
+            s["keys"] = [{**s["keys"][-1], "key": "the key of the other run"}]
+        finish()
+    if args[0] == "owner-adds":
+        if s["owner"] == "forgets":
+            finish()
+        change("POST keys")
+        s["next"] += 1
+        s["keys"].append({"id": s["next"], "key": args[1] + "x" * (s["owner"] == "another"),
+                          "read_only": s["owner"] == "read-only", "created_at": now()})
         finish()
     rest = iter(args[1:])
     for a in rest:
@@ -138,7 +155,7 @@ def fake_gh(s, args, data, login):
         items(s["rulesets"])
     if part[0] == "rules":
         finish([{"type": rule["type"], "ruleset_id": r["id"]} for r in s["rulesets"] for rule in r["rules"]])
-    if url.startswith("actions/permissions") and login != "github.com one-day" and not s.get("admin", True):
+    if url.startswith("actions/permissions") and login != "github.com github_pat_one-day" and not s.get("admin", True):
         finish({"message": "Resource not accessible by personal access token"}, 1)
     if url == "actions/permissions":
         finish({"enabled": s["actions"][0], "allowed_actions": s["actions"][1]})
@@ -209,14 +226,16 @@ class SetupTest(unittest.TestCase):
         with open(self.dir + "/bin/gh", "w", encoding="utf-8") as f:
             f.write(FAKE_GH)
         with open(self.dir + "/bin/claude", "w", encoding="utf-8") as f:
-            f.write('#!/bin/bash\n[ "$CLAUDE_CODE_OAUTH_TOKEN" = "$(printf %s good-token)" ] && [ "$(cat)" ] && exit 0\n'
-                    '[ "$CLAUDE_CODE_OAUTH_TOKEN" = old-program ] && echo "unknown option" >&2 && exit 1\n'
+            f.write('#!/bin/bash\n[ "$CLAUDE_CODE_OAUTH_TOKEN" = "$(printf %s sk-ant-good-token)" ] && [ "$(cat)" ] && exit 0\n'
+                    '[ "$CLAUDE_CODE_OAUTH_TOKEN" = sk-ant-old-program ] && echo "unknown option" >&2 && exit 1\n'
                     'echo "401 invalid"; exit 1\n')
-        for name in ("gh", "claude"):
+        with open(self.dir + "/bin/ssh-keygen", "w", encoding="utf-8") as f:
+            f.write(FAKE_KEYGEN)
+        for name in ("gh", "claude", "ssh-keygen"):
             os.chmod(f"{self.dir}/bin/{name}", 0o755)
         files = {f".github/{f}": self.sh("git", "hash-object", f"{ROOT}/template/.github/{f}").strip() for f in FILES}
         self.state = {"visibility": "public", "files": {**files, ".github/ci.sh": "a", "SPEC.md": "b"},
-                      "rulesets": [], "keys": [], "envs": {}, "token": ["write", True], "log": False,
+                      "rulesets": [], "keys": [], "owner": "adds", "envs": {}, "token": ["write", True], "log": False,
                       "runs": [{"id": 3, "status": "in_progress", "old": True},
                                {"id": 2, "status": "completed", "old": True}],
                       "workflows": {n: "active" for n in ("ci.yml", "gate.yml", "owner.yml")},
@@ -226,7 +245,7 @@ class SetupTest(unittest.TestCase):
     def sh(self, *args):
         return subprocess.run(args, stdout=subprocess.PIPE, text=True, check=True).stdout
 
-    def call(self, state, *args, repo="o/new", token="good-\n  token\n\n"):
+    def call(self, state, *args, repo="o/new", token="sk-ant-good-\n  token\n\n"):
         """Runs the script on a copy of the state. It returns the exit code, the text and the new state."""
         state = {**copy.deepcopy(state), "did": [], "calls": []}
         name = str(id(state))
@@ -273,7 +292,8 @@ class SetupTest(unittest.TestCase):
             self.assertEqual(self.state["did"], [])
 
     def test_a_token_that_does_not_work_changes_nothing(self):
-        for token, why in (("good-\n\ntoken\n", "401 invalid"), ("old-program\n\n", "unknown option"), ("\n", "no token"), ("", "no token")):
+        for token, why in (("sk-ant-good-\n\ntoken\n", "401 invalid"), ("sk-ant-old-program\n\n", "unknown option"),
+                           ("github_pat_x\n\n", "this is another token"), ("\n", "no token"), ("", "no token")):
             with self.subTest(token=token):
                 self.assertEqual(self.run_setup(token=token), 1)
                 self.assertIn(why, self.text)
@@ -281,8 +301,8 @@ class SetupTest(unittest.TestCase):
 
     def test_a_new_token_changes_only_the_token(self):
         self.assertEqual(self.run_setup(), 0, self.text)
-        self.assertEqual(self.state["envs"]["gate-review"]["secrets"], {"CLAUDE_CODE_OAUTH_TOKEN": "good-token"})
-        self.assertEqual(self.run_setup("--token", token="bad\n\n"), 1)
+        self.assertEqual(self.state["envs"]["gate-review"]["secrets"], {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-good-token"})
+        self.assertEqual(self.run_setup("--token", token="sk-ant-bad\n\n"), 1)
         self.assertEqual(self.state["did"], [])
         self.assertEqual(self.run_setup("--token"), 0, self.text)
         self.assertEqual(self.state["did"], ["secret gate-review"])
@@ -334,13 +354,14 @@ class SetupTest(unittest.TestCase):
     def test_a_token_for_one_run_gives_the_admin_rights(self):
         self.state["admin"] = False
         for mode in ((), ("--check",), ("--token",)):
-            for typed, why in (("\n", "no token"), ("wrong\n\n", "this token cannot read the settings")):
+            for typed, why in (("\n", "no token"), ("github_pat_wrong\n\n", "this token cannot read the settings"),
+                               ("sk-ant-x\n\n", "this is another token")):
                 with self.subTest(mode=mode, why=why):
                     self.assertEqual(self.run_setup(*mode, token=typed), 1)
                     self.assertIn(why, self.text)
                     self.assertEqual(self.state["did"], [])
-        self.assertEqual(self.run_setup(token="one-\nday\n\ngood-\n  token\n\n"), 0, self.text)
-        self.assertEqual(self.run_setup("--check", token="one-day\n\n"), 0, self.text)
+        self.assertEqual(self.run_setup(token="github_pat_one-\nday\n\nsk-ant-good-\n  token\n\n"), 0, self.text)
+        self.assertEqual(self.run_setup("--check", token="github_pat_one-day\n\n"), 0, self.text)
         self.assertIn("&expires_in=1&administration=write", self.text)
         self.assertNotIn("one-day", self.text)
 
@@ -374,8 +395,21 @@ class SetupTest(unittest.TestCase):
         self.state["log"] = True
         self.assertEqual(self.run_setup(), 0, self.text)
 
+    def test_the_secrets_wait_for_the_key_that_the_owner_adds(self):
+        for owner in ("forgets", "read-only", "another"):
+            self.state["owner"] = owner
+            self.stops("the gate has no key", changes=True)
+            self.state["keys"] = []
+        self.state["owner"] = "runs it twice"
+        self.assertEqual(self.run_setup(), 1)
+        self.assertIn("BAD  the key is still the one that this run made", self.text)
+        self.state["owner"] = "adds"
+        self.assertEqual(self.run_setup(), 0, self.text)
+        self.assertIn(self.state["keys"][0]["key"], self.text.split("\n"))
+        self.assertIn("https://github.com/o/new/settings/keys/new", self.text)
+
     def test_old_keys_and_policies_go(self):
-        self.state["keys"] = [{"id": n, "read_only": n == 5} for n in range(1, 10)]
+        self.state["keys"] = [{"id": n, "key": f"old {n}", "read_only": n == 5} for n in range(1, 10)]
         self.state["envs"]["gate-land"] = {
             "policy": {"protected_branches": False, "custom_branch_policies": True}, "reviewers": [], "secrets": {},
             "policies": [{"id": 1, "name": "main", "type": "tag"}, {"id": 2, "name": "*", "type": "branch"}]}
@@ -399,7 +433,7 @@ class SetupTest(unittest.TestCase):
         self.each(check, sorted(set(state["calls"])))
 
     def test_a_stop_in_the_middle_can_be_repaired(self):
-        self.state["keys"] = [{"id": 1, "read_only": False}]
+        self.state["keys"] = [{"id": 1, "key": "old", "read_only": False}]
         clean = copy.deepcopy(self.state)
         self.assertEqual(self.run_setup(), 0, self.text)
         # Stops before the last change of each kind, such as "POST rulesets" or "secret gate-owner".

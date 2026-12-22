@@ -348,7 +348,7 @@ def check_log(log, number, head, now):
     # The gate also counts reviews that a cancelled run or a failed reviewer never ended.
     # Other PRs go on. The pause doubles, so that one commit cannot use up the reviewer.
     tries = sum(e["head"] == head for e in counted(log))
-    why = [e for e in log if e["head"] == head and e["result"] in ("error", "down")][-1:]
+    why = [e for e in [e for e in log if e["head"] == head][-1:] if e["result"] in ("error", "down")]
     if tries >= MAX_TRIES:
         raise Refused(" ".join([f"{MAX_TRIES} reviews of this commit did not end; push a new commit.",
                                 *(e["reasons"] for e in why)]))
