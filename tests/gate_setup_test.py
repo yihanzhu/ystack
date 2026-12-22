@@ -4,6 +4,7 @@ tests/gate.test.sh runs this file. The fake gh sends each call to this process, 
 one Python for each of the many calls takes minutes.
 """
 
+import base64
 import concurrent.futures
 import copy
 import json
@@ -148,7 +149,8 @@ def fake_gh(s, args, data, login):
         name = "/".join(part[1:])
         if name == ".github/workflows":
             finish([{"name": f.rsplit("/", 1)[1]} for f in s["files"] if f.startswith(name)])
-        finish(*([{"sha": s["files"][name], "type": "file"}] if name in s["files"] else [{"message": "Not Found"}, 1]))
+        text = base64.encodebytes((s["spec"] if name == "SPEC.md" else "x").encode()).decode()
+        finish(*([{"sha": s["files"][name], "type": "file", "content": text}] if name in s["files"] else [{"message": "Not Found"}, 1]))
     if part[0] == "rulesets":
         if method == "GET" and len(part) == 2:
             finish({**next(r for r in s["rulesets"] if r["id"] == int(part[1])), "created_at": "2026-01-02T03:04:05.678Z"})
@@ -235,6 +237,7 @@ class SetupTest(unittest.TestCase):
             os.chmod(f"{self.dir}/bin/{name}", 0o755)
         files = {f".github/{f}": self.sh("git", "hash-object", f"{ROOT}/template/.github/{f}").strip() for f in FILES}
         self.state = {"visibility": "public", "files": {**files, ".github/ci.sh": "a", "SPEC.md": "b"},
+                      "spec": "# Spec\n" + "Add numbers.\n" * 9 + "\nBudget: 30 PRs and 7 days.\n",
                       "rulesets": [], "keys": [], "owner": "adds", "envs": {}, "token": ["write", True], "log": False,
                       "runs": [{"id": 3, "status": "in_progress", "old": True},
                                {"id": 2, "status": "completed", "old": True}],
@@ -331,7 +334,13 @@ class SetupTest(unittest.TestCase):
             with self.subTest(files=set(files) ^ set(good)):
                 self.state["files"] = files
                 self.stops("nothing changed", changes=False)
-        self.state.update(files=good, visibility="private")
+        self.state["files"], spec = good, self.state["spec"]
+        for text in ("No line.\n", spec + "Budget: 90 PRs and 9 days.\n", spec.replace("30", "0"), spec.replace("days.", "days. More")):
+            with self.subTest(text=text):
+                self.state["spec"] = text
+                self.stops("SPEC.md has one line such as", changes=False)
+        self.state["spec"] = spec
+        self.state.update(visibility="private")
         self.stops("nothing changed", changes=False)
 
     def test_what_can_stop_the_gate_later_stops_the_setup_before_any_change(self):

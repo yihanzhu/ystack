@@ -18,8 +18,8 @@ The owner says what they want
 ```
 
 ystack stays thin. The coding agents, the place where they run and their
-schedules come from existing tools. ystack will hold six parts. Today it has the
-kit and the layer pass.
+schedules come from existing tools. ystack will hold six parts. Today it has all of
+them but the new-project template.
 
 | Part | What it does |
 | --- | --- |

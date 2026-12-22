@@ -31,6 +31,7 @@ MAIN = "refs/heads/main"
 LOG = "refs/heads/gate-log"
 CI = ".github/workflows/ci.yml"
 SPEC = "SPEC.md"
+BUDGET = r"Budget: ([1-9][0-9]{0,2}) PRs and ([1-9][0-9]?) days\.?"  # One line of the spec.
 MODEL = "claude-opus-5-6"
 
 # No PR that touches one of these merges without the owner. A name counts at any depth,
@@ -365,6 +366,28 @@ def check_log(log, number, head, now):
         raise Waiting(start_after(*last))
 
 
+def read_budget(commit):
+    """The budget is in the spec, so the owner reads it before the yes, and only the owner can raise it."""
+    lines = git("cat-file", "blob", f"{commit}:{SPEC}").decode("utf-8", "replace").split("\n")
+    lines = [line for line in lines if line.startswith("Budget:")]
+    found = re.fullmatch(BUDGET, lines[0]) if len(lines) == 1 else None
+    if not found:
+        raise Refused(f'{SPEC} needs exactly one line such as "Budget: 30 PRs and 7 days."')
+    return int(found[1]), int(found[2])
+
+
+def check_budget(log, number, budget, now):
+    """The owner's yes to a spec starts its budget. The start of the log is the yes to the first one."""
+    log = log[max((n for n, e in enumerate(log) if e.get("new_spec")), default=0):]
+    prs, days = budget
+    reviewed = {e["pr"] for e in counted(log)}
+    used = f"{days} days" if log and now - log[0]["time"] >= days * 86400 else ""
+    if not used and len(reviewed) >= prs and number not in reviewed:
+        used = f"{prs} PRs"
+    if used:
+        raise Refused(f"the budget of this version is used: {used}. Stop all work on it and write the report.")
+
+
 def log_commit(refs, entry):
     old = git("cat-file", "blob", f"{refs[LOG]}:log.jsonl") if LOG in refs else b""
     blob = git("hash-object", "-w", "--stdin", data=old + json.dumps(entry).encode() + b"\n")
@@ -389,10 +412,10 @@ def push(*refspecs):
         git("push", "--atomic", "--quiet", PUSH_URL, *refspecs, env={"GIT_SSH_COMMAND": ssh})
 
 
-def record(number, head, base, result, reasons=(), move_main=False):
+def record(number, head, base, result, reasons=(), move_main=False, **more):
     """Writes a line in the log. It moves main in the same push, so both happen or none."""
     entry = {"time": int(time.time()), "pr": number, "head": head, "base": base,
-             "result": result, "reasons": "\n".join(reasons)[:MAX_REASONS]}
+             "result": result, "reasons": "\n".join(reasons)[:MAX_REASONS], **more}
     for attempt in range(3):
         refs = remote_refs()
         if LOG in refs:
@@ -555,6 +578,7 @@ def pick():
     git("cat-file", "-e", f"{main}:{SPEC}")
     for pr in open_prs():
         try:
+            check_budget(log, pr["number"], read_budget(main), time.time())
             head = free_checks(pr, main)
             check_log(log, pr["number"], head, time.time())
         except (Refused, Waiting) as e:
@@ -599,8 +623,8 @@ def review(number, head, base):
     output(verdict=verdict)
 
 
-def move_main(number, head, base, result):
-    record(number, head, base, result, move_main=True)
+def move_main(number, head, base, result, **more):
+    record(number, head, base, result, move_main=True, **more)
     report(head, "success", "Merged.")
     for _ in range(10):
         if api(f"/repos/{REPO}/pulls/{number}").get("merged"):
@@ -683,17 +707,24 @@ def warnings(base, head, files):
             yield f"WARNING: {name} holds {odd}, which a reader does not see"
 
 
+def is_new_spec(base, head):
+    return git("rev-parse", f"{base}:{SPEC}") != git("rev-parse", f"{head}:{SPEC}")
+
+
 def owner_show(number):
     base = check_own_version()[MAIN]
     pr = api(f"/repos/{REPO}/pulls/{number}")
     head = check_pr(pr)
     files = live_checks(number, head, base, full=False)
+    prs, days = read_budget(head)
     # Git also lists each folder of a changed file. Only a folder with no such file says something.
     files = [f for f in files if f["mode"] != "040000"
              or not any(g["path"].startswith(f["path"] + "/") for g in files)]
     files.sort(key=lambda f: not is_protected(f["path"]))
     lines = [f"PR {number}, commit {head}, on main {base}",
              f"Read all of it: https://github.com/{REPO}/compare/{base}...{head}"]
+    if is_new_spec(base, head):
+        lines.append(f"This is a new spec. Your approval is the yes to it. Its budget is {prs} PRs and {days} days.")
     lines += [f"{f['status']} {f['mode']} {json.dumps(f['path'])}" for f in files]
     lines += warnings(base, head, files)
     say("\n".join(lines))
@@ -705,7 +736,8 @@ def owner_show(number):
 
 def owner_land(number, head, base):
     live_checks(number, head, base, full=False)
-    move_main(number, head, base, "owner")
+    read_budget(head)
+    move_main(number, head, base, "owner", new_spec=is_new_spec(base, head))
 
 
 def main(args):

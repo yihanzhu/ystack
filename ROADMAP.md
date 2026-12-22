@@ -20,6 +20,8 @@ or a few small PRs. Each PR has one concern.
 11. A second codebase: the kit needed six changes for the first two codebases
     (#867, #868, #871 to #874) and none for the third.
 12. New north star: the software factory.
+14. Spec, stop rules and report: `kit/skills/ystack-factory`, and the merge gate counts
+    the budget of a version.
 
 ## Next
 
@@ -30,7 +32,6 @@ fit in the limit of 10 PRs in `NORTH_STAR.md`.
     result, and the forge merges. A test shows that the agents' access cannot change
     or bypass the gate, or forge a review result. The merge section of
     `kit/skills/ystack-layer-pass` says which rules hold in a factory codebase.
-14. Spec, stop rules and report.
 15. New-project template: the checks and the merge gate are there from the first
     commit. Before this step, the owner says what the first product is, because its
     stack decides the template.
