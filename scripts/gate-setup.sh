@@ -6,10 +6,13 @@
 #   scripts/gate-setup.sh --check OWNER/NAME  only reads; exit 0 when the gate is on. Nobody can
 #                                             read a secret, so it cannot see a token that expired
 #
-# It needs a gh login with admin rights on the repository. Agents run it only with
-# --check. Main must already hold the files of template/.github, and also .github/ci.sh and
-# SPEC.md, because after this only the gate can write main. Run `claude setup-token`
-# first: the script asks for that token, and tries it before it changes anything.
+# It needs admin rights on the repository, also with --check. Agents can use each login that
+# stays on this computer, so no login with these rights stays. When the script needs them,
+# it opens the browser. The owner then logs in for this one run.
+#
+# Main must already hold the files of template/.github, and also .github/ci.sh and SPEC.md,
+# because after this only the gate can write main. Run `claude setup-token` first: the
+# script asks for that token, and tries it before it changes anything.
 #
 # The key that can write main exists only as a secret in GitHub. Each run removes every key
 # that can write, makes a new one, and deletes the old workflow runs. After a stop in the
@@ -40,8 +43,19 @@ for tool in gh git ssh-keygen claude; do
   command -v "$tool" > /dev/null || stop "this computer has no command $tool. Nothing changed."
 done
 repo=$(api "repos/$repo" --jq .full_name) || stop "cannot read $1."
+folder=$(mktemp -d)
+trap 'rm -rf "${folder:?}"' EXIT
+if ! api "repos/$repo/actions/permissions" --silent 2> /dev/null; then
+  [ -t 0 ] || stop "this login cannot read the settings of $repo. The owner runs this in a terminal. Nothing changed."
+  echo "This computer's login cannot read the settings of $repo. Log in as the owner, for this run only."
+  unset GH_TOKEN GITHUB_TOKEN
+  export GH_CONFIG_DIR=$folder/gh
+  # With ssh, gh does not offer to give this login to git.
+  gh auth login --hostname github.com --web --expiring --insecure-storage --git-protocol ssh --skip-ssh-key \
+    || stop "no login. Nothing changed."
+fi
 
-workflows="ci.yml gate-timer.yml gate.yml owner.yml"
+workflows="ci.yml gate.yml owner.yml"
 refs='["refs/heads/gate-log","refs/heads/main"]'
 locked="active branch [\"DeployKey always\"] $refs [] [\"creation\",\"update\"]"
 always="active branch [] $refs [] [\"deletion\",\"non_fast_forward\"]"
@@ -118,7 +132,7 @@ check_files() {
     expect "main has this template's $file" "$(git hash-object "$template/.github/$file")" \
       "$(api "repos/$repo/contents/.github/$file?ref=refs/heads/main" --jq .sha || true)"
   done
-  expect "main has no other workflow" '["ci.yml","gate-timer.yml","gate.yml","owner.yml"]' \
+  expect "main has no other workflow" '["ci.yml","gate.yml","owner.yml"]' \
     "$(api "repos/$repo/contents/.github/workflows?ref=refs/heads/main" --jq '[.[].name] | sort | tojson' || true)"
   for file in .github/ci.sh SPEC.md; do
     dir=$(api "repos/$repo/contents/$file?ref=refs/heads/main" --jq .type || true)
@@ -178,8 +192,6 @@ if [ "$mode" = all ]; then
 fi
 [ "$mode" != --token ] || check_environments
 [ "$bad" = 0 ] || stop "nothing changed. Correct the lines marked BAD, then run this again."
-folder=$(mktemp -d)
-trap 'rm -rf "${folder:?}"' EXIT
 
 # A terminal can break the long token into lines, so an empty line ends it. The trial uses
 # the model of the gate. The token never becomes an argument, because other users see those.
@@ -240,7 +252,7 @@ JSON
   fi
 done
 
-# GitHub turns a workflow with a schedule off when a repository is quiet for 60 days.
+# Somebody can have turned a workflow off.
 for file in $workflows; do
   state=$(api "repos/$repo/actions/workflows/$file" --jq .state)
   [ "$state" = active ] || api --method PUT "repos/$repo/actions/workflows/$file/enable" --silent

@@ -54,7 +54,7 @@ After the findings of each layer, list what stays as it is, with one reason each
 
 ## Merges without the owner
 
-In a factory codebase of ystack, the gate in `.github/gate` decides each merge, and `NORTH_STAR.md` of ystack holds the rules. This section does not apply there. A codebase is a factory codebase only when the owner says so and `scripts/gate-setup.sh --check OWNER/NAME`, run from the ystack checkout, exits 0. Everywhere else, this section applies.
+In a factory codebase of ystack, the gate in `.github/gate` decides each merge, and `NORTH_STAR.md` of ystack holds the rules. This section does not apply there. A codebase is a factory codebase only when the owner says so and `scripts/gate-setup.sh --check OWNER/NAME`, which the owner runs from the ystack checkout, exits 0. Everywhere else, this section applies.
 
 Until every layer meets the standard, every PR needs the owner's OK. A layer meets the standard when its picked findings are closed and the owner says, in the owner's own words, that it is enough. Then a kind of change may merge without the owner only when all the rules below hold. A stricter rule in the target wins. Write into the target's `AGENTS.md` who may merge which kinds, and when.
 

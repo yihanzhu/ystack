@@ -217,7 +217,7 @@ class GateTest(unittest.TestCase):
         head = self.pr({"app.py": None, "a \"b\" [c] :(top)*.py": "x = 1\n"})
         self.sweep()
         self.assertEqual(self.tip("main"), head)
-        self.assertIn("+x = 1", self.reviews[0])
+        self.assertIn("(top)*.py, mode 100644\nx = 1\n", self.reviews[0])
         self.assertIn("-    return a + b", self.reviews[0])
 
     def test_the_list_is_read_to_its_end(self):
@@ -330,6 +330,19 @@ class GateTest(unittest.TestCase):
                 with self.assertRaises(ends) if ends else contextlib.nullcontext():
                     self.gate.check_log(errors[:2 * tries], 1, "a", now)
 
+    def test_the_status_says_when_to_start_the_gate_again(self):
+        def log(*results, start=0):
+            return [{"time": start + n, "pr": 1, "head": "a", "result": r, "reasons": "no answer"}
+                    for n, r in enumerate(results)]
+        self.gate.MAX_REVIEWS_PER_DAY = 2
+        ended = ["started", "blocked"] * 2
+        for entries, now, why in (
+                (log("started", "error"), 60, "review did not end; start the workflow gate again after 01:01 UTC. no answer"),
+                (log("started", "down"), 60, "not work now; start the workflow gate again after 00:31 UTC. no answer"),
+                ([{**e, "head": "b"} for e in log("owner", *ended, start=7200)], 9000, "today; start the workflow gate again after 02:01 UTC.$")):
+            with self.subTest(why=why), self.assertRaisesRegex(self.gate.Waiting, why):
+                self.gate.check_log(entries, 1, "a", now)
+
     def test_a_reviewer_that_is_down_stops_all_prs_and_counts_for_none(self):
         self.pr()
         second = self.pr({"two.py": "x = 2\n"}, number=2)
@@ -346,7 +359,8 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.tip("main"), second)
 
     def test_the_tries_do_not_count_a_reviewer_that_is_down(self):
-        log = [{"time": t, "pr": 1, "head": "a", "result": r} for t in range(5) for r in ("started", "down")]
+        log = [{"time": t, "pr": 1, "head": "a", "result": r, "reasons": ""} for t in range(5)
+               for r in ("started", "down")]
         self.gate.check_log(log, 1, "a", 3604)
         for now in (1803, 3603):
             with self.assertRaises(self.gate.Waiting):
@@ -525,7 +539,7 @@ class GateTest(unittest.TestCase):
                  ("app.py", "x = '\u2764\ufe0f\ufe0f'\n", "U+FE0F"), ("app.py", "a\u200db = 1\n", "U+200D"),
                  ("d" * 200 + "/" + "e" * 200 + "/" + "f" * 200, "x\n", "file name"),
                  ("a\u200db.py", "x\n", "file name"), ("logo.png", b"\x89PNG\r\n\x1a\n\xff", "not UTF-8"),
-                 ("big.txt", "x" * 400_001, "too large"), ("half.txt", "x" * 250_000, "too large for one review")]
+                 ("big.txt", "x" * 400_001, "too large")]
         for path, text, why in cases:
             with self.subTest(path=path, why=why):
                 self.pr({path: text})
@@ -536,6 +550,20 @@ class GateTest(unittest.TestCase):
         self.assertIn("\u2764<U+FE0F><U+200D>", self.gate.visible(emoji))
         self.pr({f"f{n}.txt": "x\n" for n in range(61)})
         self.refused("the limit is 60")
+
+    def test_a_new_file_goes_to_the_reviewer_once(self):
+        seen, reviewer = [], self.gate.run_reviewer
+        self.gate.run_reviewer = lambda text: seen.append(text) or reviewer(text)
+        self.pr({"new.txt": "n" * 250_000 + "\n", "app.py": "x = 2\n"})
+        self.sweep()
+        self.assertEqual(seen[0].count("n" * 250_000), 1)
+        self.assertIn("the whole new file new.txt, mode 100644", seen[0])
+        self.assertIn("+x = 2\n", seen[0])
+        self.assertIn("the whole file app.py after the change\nx = 2\n", seen[0])
+        self.pr({"one.txt": "x" * 250_000, "two.txt": "x" * 250_000}, number=2)
+        self.refused("too large for one review", reviews=1)
+        self.pr({"new.txt": "m" * 250_000 + "\n"}, number=3)
+        self.refused("PR 3: the change of new.txt is too large for one review", reviews=1)
 
     def test_a_file_that_is_not_text_does_not_go_away_unseen(self):
         base = self.commit({"logo.png": b"\x89PNG\xff", "old.txt": "x\n"}, "main", self.main)

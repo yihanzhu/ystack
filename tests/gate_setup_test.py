@@ -8,10 +8,12 @@ import concurrent.futures
 import copy
 import json
 import os
+import pty
 import socketserver
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import unittest
 
@@ -19,12 +21,16 @@ sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SETUP = os.path.join(ROOT, "scripts/gate-setup.sh")
 FILES = ["gate/gate.py", "gate/review.md", "gate/review.schema.json",
-         "workflows/ci.yml", "workflows/gate-timer.yml", "workflows/gate.yml", "workflows/owner.yml"]
+         "workflows/ci.yml", "workflows/gate.yml", "workflows/owner.yml"]
 
 
 FAKE_GH = """#!/bin/bash
 data=
 case " $* " in *" --input "* | " secret "*) data=$(cat) ;; esac
+if [ "$1" = auth ]; then
+  mkdir -p "$GH_CONFIG_DIR" && echo "a login" > "$GH_CONFIG_DIR/hosts.yml"
+  set -- "$@" "$GH_CONFIG_DIR" "${GH_TOKEN-none}"
+fi
 exec 3<> "/dev/tcp/127.0.0.1/$FAKE_PORT"
 printf '%s\\0' "$#" "$FAKE_STATE" "$@" "$data" >&3
 read -r code <&3
@@ -80,6 +86,9 @@ def fake_gh(s, args, data):
         # For the key, it keeps which deploy key the secret belongs to.
         s["envs"][env]["secrets"][name] = value if name != "GATE_KEY" else s["keys"][-1]["id"]
         s["envs"][env].setdefault("times", {})[name] = now()
+        finish()
+    if args[0] == "auth":
+        s["login"], s["admin"] = args, True
         finish()
     rest = iter(args[1:])
     for a in rest:
@@ -138,6 +147,8 @@ def fake_gh(s, args, data):
         items(s["rulesets"])
     if part[0] == "rules":
         finish([{"type": rule["type"], "ruleset_id": r["id"]} for r in s["rulesets"] for rule in r["rules"]])
+    if url.startswith("actions/permissions") and not s.get("admin", True):
+        finish({"message": "Resource not accessible by personal access token"}, 1)
     if url == "actions/permissions":
         finish({"enabled": s["actions"][0], "allowed_actions": s["actions"][1]})
     if url == "actions/permissions/selected-actions":
@@ -217,21 +228,31 @@ class SetupTest(unittest.TestCase):
                       "rulesets": [], "keys": [], "envs": {}, "token": ["write", True], "log": False,
                       "runs": [{"id": 3, "status": "in_progress", "old": True},
                                {"id": 2, "status": "completed", "old": True}],
-                      "workflows": {n: "active" for n in ("ci.yml", "gate-timer.yml", "gate.yml", "owner.yml")},
+                      "workflows": {n: "active" for n in ("ci.yml", "gate.yml", "owner.yml")},
                       "actions": [True, "all"], "github_owned": True, "open_secrets": 0, "old_protection": 0,
                       "did": [], "calls": [], "next": 100}
 
     def sh(self, *args):
         return subprocess.run(args, stdout=subprocess.PIPE, text=True, check=True).stdout
 
-    def call(self, state, *args, repo="o/new", token="good-\n  token\n\n"):
+    def call(self, state, *args, repo="o/new", token="good-\n  token\n\n", terminal=False):
         """Runs the script on a copy of the state. It returns the exit code, the text and the new state."""
         state = {**copy.deepcopy(state), "did": [], "calls": []}
         name = str(id(state))
         Server.states[name] = state
-        done = subprocess.run(["/bin/bash", SETUP, *args, repo], input=token, text=True, check=False,
+        typed = {"input": token}
+        if terminal:
+            keyboard, screen = pty.openpty()
+            self.addCleanup(os.close, keyboard)
+            self.addCleanup(os.close, screen)
+            mode = termios.tcgetattr(screen)
+            mode[3] &= ~termios.ECHO  # Nobody reads the echo, and `read -s` would wait for that.
+            termios.tcsetattr(screen, termios.TCSANOW, mode)
+            os.write(keyboard, token.encode())
+            typed = {"stdin": screen}
+        done = subprocess.run(["/bin/bash", SETUP, *args, repo], **typed, text=True, check=False,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              env={**os.environ, "PATH": f"{self.dir}/bin:{os.environ['PATH']}",
+                              env={**os.environ, "PATH": f"{self.dir}/bin:{os.environ['PATH']}", "GH_TOKEN": "small",
                                    "FAKE_PORT": str(self.port), "FAKE_STATE": name, "GATE_SETUP_WAIT": "0"})
         del Server.states[name]
         return done.returncode, done.stdout, state
@@ -325,13 +346,30 @@ class SetupTest(unittest.TestCase):
                 self.assertIn("nothing changed", self.text)
                 self.assertEqual(self.state["did"], [])
 
+    def test_a_login_with_admin_rights_lasts_for_one_run(self):
+        self.state["admin"] = False
+        for mode in ((), ("--check",), ("--token",)):
+            self.assertEqual(self.run_setup(*mode), 1)
+            self.assertIn("The owner runs this in a terminal", self.text)
+            self.assertNotIn("login", self.state)
+            self.assertEqual(self.state["did"], [])
+        for mode in ((), ("--check",)):
+            with self.subTest(mode=mode):
+                self.state["admin"] = False
+                self.assertEqual(self.run_setup(*mode, terminal=True), 0, self.text)
+                *_, folder, token = self.state["login"]
+                self.assertEqual((os.path.exists(folder), token), (False, "none"))
+        self.state.pop("login")
+        self.assertEqual(self.run_setup("--check", terminal=True), 0, self.text)
+        self.assertNotIn("login", self.state)
+
     def test_a_workflow_that_github_turned_off(self):
         self.assertEqual(self.run_setup(), 0, self.text)
-        self.state["workflows"]["gate-timer.yml"] = "disabled_inactivity"
+        self.state["workflows"]["owner.yml"] = "disabled_manually"
         self.assertEqual(self.run_setup("--check"), 1)
-        self.assertIn("BAD  the workflow gate-timer.yml is on", self.text)
+        self.assertIn("BAD  the workflow owner.yml is on", self.text)
         self.assertEqual(self.run_setup(), 0, self.text)
-        self.assertEqual(self.state["workflows"]["gate-timer.yml"], "active")
+        self.assertEqual(self.state["workflows"]["owner.yml"], "active")
 
     def test_an_environment_that_waits_or_that_a_branch_can_use(self):
         self.state["actions"] = [True, "selected"]

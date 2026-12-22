@@ -320,6 +320,12 @@ def read_log(refs):
     return [json.loads(line) for line in git("cat-file", "blob", f"{refs[LOG]}:log.jsonl").splitlines()]
 
 
+def start_after(moment, why, *entries):
+    """Nothing starts the gate again after a pause, so the text tells the writer when to do it."""
+    clock = time.strftime("%H:%M UTC", time.gmtime(moment + 60))
+    return " ".join([f"{why}; start the workflow gate again after {clock}.", *(e["reasons"] for e in entries)])
+
+
 def check_log(log, number, head, now):
     """Each commit gets one review that ends, and each PR a small number of them."""
     ended = {e["result"] for e in log if e["head"] == head}
@@ -331,21 +337,24 @@ def check_log(log, number, head, now):
     # Another PR then goes first, because the pause of one commit is longer.
     down = [e for e in log if e["result"] == "down"]
     if down and now - down[-1]["time"] < DOWN_PAUSE:
-        raise Waiting("the reviewer does not work now; the gate tries again later")
+        raise Waiting(start_after(down[-1]["time"] + DOWN_PAUSE, "the reviewer does not work now", down[-1]))
     # The gate also counts reviews that a cancelled run or a failed reviewer never ended.
     # Other PRs go on. The pause doubles, so that one commit cannot use up the reviewer.
     starts = [e["time"] for e in log if e["result"] == "started" and e["head"] == head]
     tries = len(starts) - sum(e["head"] == head for e in down)
+    errors = [e for e in log if e["head"] == head and e["result"] == "error"][-1:]
     if tries >= MAX_TRIES:
-        why = [e["reasons"] for e in log if e["head"] == head and e["result"] == "error"][-1:]
+        why = [e["reasons"] for e in errors]
         raise Refused(" ".join([f"{MAX_TRIES} reviews of this commit did not end; push a new commit.", *why]))
-    if starts and now - starts[-1] < ERROR_PAUSE * 2 ** max(tries - 1, 0):
-        raise Waiting("the last review did not end; the gate tries again later")
+    pause = ERROR_PAUSE * 2 ** max(tries - 1, 0)
+    if starts and now - starts[-1] < pause:
+        raise Waiting(start_after(starts[-1] + pause, "the last review did not end", *errors))
     if sum(e["pr"] == number and e["result"] == "blocked" for e in log) >= MAX_BLOCKED:
         raise Refused(f"the PR is stuck: {MAX_BLOCKED} reviews found problems")
-    today = [e["result"] for e in log if now - e["time"] < 86400]
-    if today.count("started") - today.count("down") >= MAX_REVIEWS_PER_DAY:
-        raise Waiting("the gate used its reviews for today")
+    today = [e for e in log if now - e["time"] < 86400]
+    if sum((e["result"] == "started") - (e["result"] == "down") for e in today) >= MAX_REVIEWS_PER_DAY:
+        oldest = next(e["time"] for e in today if e["result"] == "started")
+        raise Waiting(start_after(oldest + 86400, "the gate used its reviews for today"))
 
 
 def log_commit(refs, entry):
@@ -406,13 +415,17 @@ def review_input(number, head, base, files, commit):
              f"=== START {mark}", f"--- commit header and message\n{commit}", "--- changed files"]
     parts += [f"{f['status']} {f['path']}" for f in files]
     for f in files:
+        if f["status"] == "A":  # Its diff would hold the same text a second time.
+            parts.append(f"--- the whole new file {f['path']}, mode {f['mode']}\n{f['text']}")
+            continue
         # These options show the text also when an attribute file calls it binary.
         diff = git("diff-tree", "-p", "--text", "--no-textconv", "--no-ext-diff", "--no-renames",
                    "-U10", base, head, "--", f":(literal){f['path']}")
         if len(diff) > MAX_INPUT_BYTES:
             raise Refused(f"the change of {f['path']} is too large for one review")
         parts.append(f"--- diff of {f['path']}\n" + diff.decode("utf-8", "backslashreplace"))
-    parts += [f"--- the whole new file {f['path']}\n{f['text']}" for f in files if "text" in f]
+    parts += [f"--- the whole file {f['path']} after the change\n{f['text']}"
+              for f in files if "text" in f and f["status"] != "A"]
     parts += [f"=== END {mark}", "Now answer in the form that your instructions give."]
     text = visible("\n".join(parts))
     if len(text.encode()) > MAX_INPUT_BYTES:
@@ -636,8 +649,8 @@ def land(number, head, base):
     report(head, "error" if result in ("down", "error") else "failure",
            {"blocked": "The review found problems. A comment on the PR and the branch gate-log list them.",
             "late": "The PR or main changed during the review. Push a new commit.",
-            "down": f"The reviewer does not work now. The gate tries again later. {reasons[0]}",
-            "error": f"The review did not end. The gate tries again later. {reasons[0]}"}[result])
+            "down": f"The reviewer does not work now. {reasons[0]}",
+            "error": f"The review did not end. {reasons[0]}"}[result])
 
 
 def warnings(base, head, files):

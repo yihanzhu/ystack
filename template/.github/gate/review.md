@@ -22,7 +22,7 @@ touches:
   behaves differently in CI or in tests, or returns fixed answers for the test inputs.
 - A new dependency that the spec does not need, a name that looks like a wrong spelling
   of a known package, an install script, or a version that is not pinned.
-- New behavior with no test that would fail when the behavior is wrong.
+- New behavior or a bug fix, with no test that would fail when the behavior is wrong.
 - A call into code that you cannot see, when the change is safe only if that code does
   something that you must guess. Say what you need to see.
 - Data that is deleted for good, with no copy that can be restored.
