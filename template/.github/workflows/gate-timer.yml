@@ -1,0 +1,24 @@
+name: gate-timer
+
+# Starts the gate again for a PR that had to wait. GitHub turns a workflow with a schedule
+# off when a repository is quiet for 60 days. So this is not a part of gate.yml: the CI of
+# a new PR can then still start the gate, and the gate turns this file on again.
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+
+permissions: {}
+
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start the gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/gate.yml/dispatches" \
+            -f ref=refs/heads/main

@@ -218,16 +218,26 @@ def read_files(base, head):
     fields = git("diff-tree", "-r", "-t", "-z", "--raw", "--no-abbrev", "--no-renames", base, head).split(b"\0")
     files = []
     for meta, raw in zip(fields[0::2], fields[1::2]):
-        old_mode, mode, _, blob, status = meta.decode().lstrip(":").split(" ")
+        old_mode, mode, old_blob, blob, status = meta.decode().lstrip(":").split(" ")
         try:
             path = raw.decode("utf-8")
         except UnicodeDecodeError:
             raise Refused("a file name is not UTF-8") from None
         if "040000" not in (old_mode, mode):
             files.append({"path": path, "mode": mode, "blob": blob, "status": status})
+            if old_mode in ("100644", "100755"):
+                files[-1]["old"] = old_blob
         elif is_protected(path):  # An empty folder has no file in this list.
             files.append({"path": path, "mode": "040000", "blob": blob, "status": status})
     return files
+
+
+def is_text(blob):
+    try:
+        git("cat-file", "blob", blob).decode("utf-8")
+        return True
+    except UnicodeDecodeError:
+        return False
 
 
 def check_files(files):
@@ -242,6 +252,8 @@ def check_files(files):
             raise Refused("a file name is too long, or holds a character that a reader does not see")
         if is_protected(path):
             raise Refused(f"it changes {path}, and only the owner changes that file")
+        if "old" in f and not is_text(f["old"]):
+            raise Refused(f"it changes or deletes {path}, which is not text, so the reviewer cannot see it")
         if f["status"] == "D":
             continue
         if f["mode"] not in ("100644", "100755"):
@@ -482,9 +494,13 @@ def report(head, state, text):
 
 
 def comment(number, head, reasons):
+    """Lists the findings on the PR. The log keeps them too, so a failure here stops nothing."""
     text = plain("\n\n".join(f"- {r}" for r in reasons)).replace("~~~", "~ ~ ~")[:20000]
-    api(f"/repos/{REPO}/issues/{number}/comments", "POST",
-        {"body": f"The merge gate did not merge {head}.\n\n~~~~text\n{text}\n~~~~"})
+    try:
+        api(f"/repos/{REPO}/issues/{number}/comments", "POST",
+            {"body": f"The merge gate did not merge {head}.\n\n~~~~text\n{text}\n~~~~"})
+    except Stop as e:
+        say(f"no comment on PR {number}: {e}")
 
 
 # --- Commands -----------------------------------------------------------------------
@@ -562,6 +578,7 @@ def review(number, head, base):
 
 def move_main(number, head, base, result):
     record(number, head, base, result, move_main=True)
+    report(head, "success", "Merged.")
     for _ in range(10):
         if api(f"/repos/{REPO}/pulls/{number}").get("merged"):
             return say(f"PR {number} is merged as {head}")
@@ -606,24 +623,27 @@ def land(number, head, base):
         try:
             return move_main(number, head, base, "clean")
         except Stop as e:
-            if remote_refs()[MAIN] == head:
+            now = remote_refs()[MAIN]
+            if now == head:
                 raise
-            result, reasons = "late", [f"The review is clean, but main did not take the change: {e}"]
+            # When main did not move, the push itself failed, and the gate tries again.
+            result = "error" if now == base else "late"
+            reasons = [f"The review is clean, but main did not take the change: {e}"]
     record(number, head, base, result, reasons)
     say("\n".join([f"PR {number}: {result}", *reasons]))
+    if result in ("blocked", "late"):
+        comment(number, head, reasons)
     report(head, "error" if result in ("down", "error") else "failure",
-           {"blocked": "The review found problems. A comment lists them.",
+           {"blocked": "The review found problems. A comment on the PR and the branch gate-log list them.",
             "late": "The PR or main changed during the review. Push a new commit.",
             "down": f"The reviewer does not work now. The gate tries again later. {reasons[0]}",
             "error": f"The review did not end. The gate tries again later. {reasons[0]}"}[result])
-    if result in ("blocked", "late"):
-        comment(number, head, reasons)
 
 
 def warnings(base, head, files):
     """Names what the owner does not see on the page of the change. The owner decides."""
     diff = git("diff-tree", "-r", "-p", "--no-renames", base, head)
-    if len(files) > 300 or len(diff) > 1_000_000 or diff.count(b"\n") > 20_000:
+    if len(files) > 300 or len(diff) > 500_000 or diff.count(b"\n") > 20_000:
         yield "WARNING: GitHub does not show all of a change of this size. Ask for a smaller one."
     texts = [("the commit message", git("cat-file", "commit", head))]
     for f in files:

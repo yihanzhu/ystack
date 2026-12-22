@@ -9,7 +9,8 @@ The factory is not built yet. Today this repo holds three of its parts.
   verification, written rules, and last a person. Only what no layer can answer
   reaches the owner.
 - **The merge gate** lets a change into a new codebase only when the checks pass and
-  a reviewer that the gate itself starts finds no problem. No person clicks merge.
+  a reviewer that the gate itself starts finds no problem. No person clicks merge. The
+  owner approves only changes to the spec, the rules, the gate or files that are not text.
 
 Read [`NORTH_STAR.md`](NORTH_STAR.md) for the purpose and rules, and
 [`ROADMAP.md`](ROADMAP.md) for the order of work. Agents read

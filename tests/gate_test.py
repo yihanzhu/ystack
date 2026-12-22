@@ -201,6 +201,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.tip("main"), head)
         self.assertEqual([(e["result"], e["head"]) for e in self.log()], [("started", head), ("clean", head)])
         self.assertIn("is merged", self.shown.getvalue())
+        self.assertEqual(self.posts[-1][1], {"state": "success", "context": "gate", "description": "Merged."})
 
     def test_oldest_ready_pr_goes_first_and_the_next_needs_a_rebase(self):
         self.pr(number=1, ci="failure")
@@ -251,6 +252,14 @@ class GateTest(unittest.TestCase):
                 self.assertEqual(self.log()[-1]["result"], "blocked")
                 self.assertTrue(self.log()[-1]["reasons"])
                 self.prs[number]["state"] = "closed"
+
+    def test_a_comment_that_fails_stops_nothing(self):
+        self.pr()
+        self.answer, self.fail_posts = {"inside_spec": False}, True
+        self.sweep()
+        self.assertEqual(self.log()[-1]["result"], "blocked")
+        self.assertIn("no comment on PR 1", self.shown.getvalue())
+        self.assertIn("gate-log list them", self.posts[-1][1]["description"])
 
     def test_unclear_answers_are_errors(self):
         head = self.pr()
@@ -528,6 +537,16 @@ class GateTest(unittest.TestCase):
         self.pr({f"f{n}.txt": "x\n" for n in range(61)})
         self.refused("the limit is 60")
 
+    def test_a_file_that_is_not_text_does_not_go_away_unseen(self):
+        base = self.commit({"logo.png": b"\x89PNG\xff", "old.txt": "x\n"}, "main", self.main)
+        for text in (None, "now text\n"):
+            with self.subTest(text=text):
+                self.pr({"logo.png": text})
+                self.refused("changes or deletes logo.png, which is not text")
+        self.pr({"old.txt": None})
+        self.sweep()
+        self.assertNotEqual(self.tip("main"), base)
+
     def test_attributes_do_not_hide_a_diff(self):
         with open(".gitattributes", "w", encoding="ascii") as f:
             f.write("*.py -diff\n")
@@ -623,6 +642,21 @@ class GateTest(unittest.TestCase):
         self.sweep()
         self.assertEqual(self.tip("main"), self.other)
         self.assertEqual([e["result"] for e in self.log()], ["started", "late"])
+
+    def test_a_push_that_fails_with_no_change_is_tried_again(self):
+        head = self.pr()
+        self.gate.ERROR_PAUSE = 0
+
+        def fail(specs):
+            if len(specs) == 2:
+                raise self.gate.Stop("git push failed: connection reset")
+        self.before_push = fail
+        self.sweep()
+        self.assertEqual((self.tip("main"), self.log()[-1]["result"]), (self.main, "error"))
+        self.assertIn("connection reset", self.log()[-1]["reasons"])
+        self.before_push = lambda specs: None
+        self.sweep()
+        self.assertEqual(self.tip("main"), head)
 
     def test_ci_that_fails_during_the_review_stops_the_merge(self):
         head = self.pr()

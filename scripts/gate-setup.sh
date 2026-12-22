@@ -3,7 +3,8 @@
 #
 #   scripts/gate-setup.sh OWNER/NAME          the owner runs it once, on their own computer
 #   scripts/gate-setup.sh --token OWNER/NAME  the owner gives a new reviewer token, once a year
-#   scripts/gate-setup.sh --check OWNER/NAME  only reads; exit 0 when the gate is on
+#   scripts/gate-setup.sh --check OWNER/NAME  only reads; exit 0 when the gate is on. Nobody can
+#                                             read a secret, so it cannot see a token that expired
 #
 # It needs a gh login with admin rights on the repository. Agents run it only with
 # --check. Main must already hold the files of template/.github, and also .github/ci.sh and
@@ -40,6 +41,7 @@ for tool in gh git ssh-keygen claude; do
 done
 repo=$(api "repos/$repo" --jq .full_name) || stop "cannot read $1."
 
+workflows="ci.yml gate-timer.yml gate.yml owner.yml"
 refs='["refs/heads/gate-log","refs/heads/main"]'
 locked="active branch [\"DeployKey always\"] $refs [] [\"creation\",\"update\"]"
 always="active branch [] $refs [] [\"deletion\",\"non_fast_forward\"]"
@@ -89,8 +91,11 @@ other_rules() { # BRANCH
     --jq "[.[] | select(.ruleset_id as \$id | [${ours%,}] | index(\$id) | not) | .type] | tojson" || true
 }
 check_surroundings() {
-  local name
-  expect "GitHub Actions is on" true "$(api "repos/$repo/actions/permissions" --jq .enabled || true)"
+  local name actions
+  actions=$(api "repos/$repo/actions/permissions" --jq '"\(.enabled) \(.allowed_actions)"' || true)
+  [ "$actions" != "true selected" ] || actions="true $(api "repos/$repo/actions/permissions/selected-actions" \
+    --jq 'if .github_owned_allowed then "all" else "without actions/checkout" end' || true)"
+  expect "GitHub Actions is on, with GitHub's own actions" "true all" "$actions"
   expect "no secret is open to all workflows" 0 "$(api "repos/$repo/actions/secrets" --jq .total_count || true)"
   for name in main gate-log; do
     expect "$name has no other rule" '[]' "$(other_rules "$name")"
@@ -102,17 +107,18 @@ check_surroundings() {
 }
 check_workflows() {
   local file
-  for file in ci.yml gate.yml owner.yml; do
+  for file in $workflows; do
     expect "the workflow $file is on" active "$(api "repos/$repo/actions/workflows/$file" --jq .state || true)"
   done
 }
 check_files() {
   local file dir
-  for file in gate/gate.py gate/review.md gate/review.schema.json workflows/ci.yml workflows/gate.yml workflows/owner.yml; do
+  # shellcheck disable=SC2086 # The names hold no space.
+  for file in gate/gate.py gate/review.md gate/review.schema.json $(printf 'workflows/%s ' $workflows); do
     expect "main has this template's $file" "$(git hash-object "$template/.github/$file")" \
       "$(api "repos/$repo/contents/.github/$file?ref=refs/heads/main" --jq .sha || true)"
   done
-  expect "main has no other workflow" '["ci.yml","gate.yml","owner.yml"]' \
+  expect "main has no other workflow" '["ci.yml","gate-timer.yml","gate.yml","owner.yml"]' \
     "$(api "repos/$repo/contents/.github/workflows?ref=refs/heads/main" --jq '[.[].name] | sort | tojson' || true)"
   for file in .github/ci.sh SPEC.md; do
     dir=$(api "repos/$repo/contents/$file?ref=refs/heads/main" --jq .type || true)
@@ -124,9 +130,13 @@ check_locks() {
   expect "nobody deletes them or changes their history" "$always" "$(ruleset gate-always)"
 }
 check_environments() {
-  local name
+  local name want
   for name in gate-review gate-land gate-owner; do
     expect "$name runs only from the branch main" "$only_main" "$(branches "$name")"
+    want='["branch_policy"]'
+    [ "$name" != gate-owner ] || want='["branch_policy","required_reviewers"]'
+    expect "$name has no other rule that makes it wait" "$want" \
+      "$(api "repos/$repo/environments/$name" --jq '[.protection_rules[].type] | sort | tojson' || true)"
   done
   expect "gate-owner waits for the owner" "[\"${repo%%/*}\"]" "$(api "repos/$repo/environments/gate-owner" \
     --jq '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer.login] | tojson' || true)"
@@ -166,6 +176,7 @@ if [ "$mode" = all ]; then
       --jq '[.secrets[].name | select(. != "GATE_KEY" and . != "CLAUDE_CODE_OAUTH_TOKEN")] | tojson' || true)"
   done
 fi
+[ "$mode" != --token ] || check_environments
 [ "$bad" = 0 ] || stop "nothing changed. Correct the lines marked BAD, then run this again."
 folder=$(mktemp -d)
 trap 'rm -rf "${folder:?}"' EXIT
@@ -230,7 +241,7 @@ JSON
 done
 
 # GitHub turns a workflow with a schedule off when a repository is quiet for 60 days.
-for file in ci.yml gate.yml owner.yml; do
+for file in $workflows; do
   state=$(api "repos/$repo/actions/workflows/$file" --jq .state)
   [ "$state" = active ] || api --method PUT "repos/$repo/actions/workflows/$file/enable" --silent
 done

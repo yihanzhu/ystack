@@ -2,13 +2,13 @@ name: gate
 
 # Looks at the open PRs and merges at most one. It takes nothing from the event, and it
 # runs only files from main. GitHub blocks pull_request_target in public repositories,
-# and these two events also run main's version of this file.
+# and workflow_run also runs main's version of this file. Somebody can start another
+# version on a branch, but the environments give a branch no secret.
 on:
   workflow_run:
     workflows: [ci]
     types: [completed]
-  schedule:
-    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
 
 permissions: {}
 
@@ -127,3 +127,21 @@ jobs:
           HEAD: ${{ needs.pick.outputs.head }}
           BASE: ${{ needs.pick.outputs.base }}
         run: python3 -I .github/gate/gate.py land "$PR" "$HEAD" "$BASE"
+
+  # Starts the next run, because a second PR can be ready now, and GitHub can delay or drop
+  # a run of gate-timer.yml. The chain ends when no PR is ready, or at the daily limit.
+  next:
+    needs: land
+    if: always() && needs.land.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Look for the next PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          workflows="repos/$GITHUB_REPOSITORY/actions/workflows"
+          gh api --method POST "$workflows/gate.yml/dispatches" -f ref=refs/heads/main
+          gh api --method PUT "$workflows/gate-timer.yml/enable"

@@ -19,7 +19,7 @@ sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SETUP = os.path.join(ROOT, "scripts/gate-setup.sh")
 FILES = ["gate/gate.py", "gate/review.md", "gate/review.schema.json",
-         "workflows/ci.yml", "workflows/gate.yml", "workflows/owner.yml"]
+         "workflows/ci.yml", "workflows/gate-timer.yml", "workflows/gate.yml", "workflows/owner.yml"]
 
 
 FAKE_GH = """#!/bin/bash
@@ -139,7 +139,9 @@ def fake_gh(s, args, data):
     if part[0] == "rules":
         finish([{"type": rule["type"], "ruleset_id": r["id"]} for r in s["rulesets"] for rule in r["rules"]])
     if url == "actions/permissions":
-        finish({"enabled": s["actions"]})
+        finish({"enabled": s["actions"][0], "allowed_actions": s["actions"][1]})
+    if url == "actions/permissions/selected-actions":
+        finish({"github_owned_allowed": s["github_owned"]})
     if part[:2] == ["actions", "workflows"]:
         if part[-1] == "enable":
             s["workflows"][part[2]] = "active"
@@ -176,8 +178,8 @@ def fake_gh(s, args, data):
         env = s["envs"][part[1]]
         if len(part) == 2:
             finish({"deployment_branch_policy": env["policy"], "protection_rules": [
-                {"type": "branch_policy"}, {"type": "required_reviewers", "reviewers": [
-                    {"reviewer": {"login": "o", "id": r["id"]}} for r in env["reviewers"]]}]})
+                {"type": "branch_policy"}, *env.get("more_rules", []), *([{"type": "required_reviewers", "reviewers": [
+                    {"reviewer": {"login": "o", "id": r["id"]}} for r in env["reviewers"]]}] if env["reviewers"] else [])]})
         if part[2] == "secrets" and len(part) == 4:
             finish(*([{"updated_at": env["times"][part[3]]}] if part[3] in env["secrets"] else [{"message": "Not Found"}, 1]))
         if part[2] == "secrets":
@@ -215,8 +217,8 @@ class SetupTest(unittest.TestCase):
                       "rulesets": [], "keys": [], "envs": {}, "token": ["write", True], "log": False,
                       "runs": [{"id": 3, "status": "in_progress", "old": True},
                                {"id": 2, "status": "completed", "old": True}],
-                      "workflows": {"ci.yml": "active", "gate.yml": "active", "owner.yml": "active"},
-                      "actions": True, "open_secrets": 0, "old_protection": 0,
+                      "workflows": {n: "active" for n in ("ci.yml", "gate-timer.yml", "gate.yml", "owner.yml")},
+                      "actions": [True, "all"], "github_owned": True, "open_secrets": 0, "old_protection": 0,
                       "did": [], "calls": [], "next": 100}
 
     def sh(self, *args):
@@ -310,7 +312,9 @@ class SetupTest(unittest.TestCase):
         clean = copy.deepcopy(self.state)
         env = {"policy": {}, "reviewers": [], "policies": [], "secrets": {"DEPLOY": 1}}
         other = {"id": 1, "name": "reviews", "rules": [{"type": "pull_request"}]}
-        for change, why in (({"actions": False}, "GitHub Actions is on"), ({"open_secrets": 1}, "open to all workflows"),
+        for change, why in (({"actions": [False, None]}, "GitHub Actions is on"),
+                            ({"actions": [True, "local_only"]}, "GitHub Actions is on"),
+                            ({"actions": [True, "selected"], "github_owned": False}, "GitHub Actions is on"), ({"open_secrets": 1}, "open to all workflows"),
                             ({"old_protection": 1}, "older kind of protection"),
                             ({"rulesets": [other]}, r'main has no other rule: want .* got .\["pull_request"\]'),
                             ({"envs": {"gate-review": env}}, "gate-review holds no other secret")):
@@ -323,11 +327,24 @@ class SetupTest(unittest.TestCase):
 
     def test_a_workflow_that_github_turned_off(self):
         self.assertEqual(self.run_setup(), 0, self.text)
-        self.state["workflows"]["gate.yml"] = "disabled_inactivity"
+        self.state["workflows"]["gate-timer.yml"] = "disabled_inactivity"
         self.assertEqual(self.run_setup("--check"), 1)
-        self.assertIn("BAD  the workflow gate.yml is on", self.text)
+        self.assertIn("BAD  the workflow gate-timer.yml is on", self.text)
         self.assertEqual(self.run_setup(), 0, self.text)
-        self.assertEqual(self.state["workflows"]["gate.yml"], "active")
+        self.assertEqual(self.state["workflows"]["gate-timer.yml"], "active")
+
+    def test_an_environment_that_waits_or_that_a_branch_can_use(self):
+        self.state["actions"] = [True, "selected"]
+        self.assertEqual(self.run_setup(), 0, self.text)
+        clean = copy.deepcopy(self.state)
+        self.state["envs"]["gate-land"]["more_rules"] = [{"type": "wait_timer"}]
+        self.assertEqual(self.run_setup("--check"), 1)
+        self.assertIn("BAD  gate-land has no other rule that makes it wait", self.text)
+        self.state = clean
+        self.state["envs"]["gate-review"]["policies"].append({"id": 9, "name": "*", "type": "branch"})
+        self.assertEqual(self.run_setup("--token"), 1)
+        self.assertIn("nothing changed", self.text)
+        self.assertEqual(self.state["did"], [])
 
     def test_a_log_that_the_gate_did_not_make(self):
         self.state["log"] = True
