@@ -15,6 +15,7 @@ import tempfile
 import time
 import unittest
 
+BUDGET = "\nBudget: 30 PRs and 7 days.\n"
 sys.dont_write_bytecode = True  # template/ must hold only files for a new codebase.
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GATE = os.path.join(ROOT, "template/.github/gate/gate.py")
@@ -70,7 +71,7 @@ class GateTest(unittest.TestCase):
             self.sh("git", "init", "-q", "-b", "main", work, cwd=made)
             self.origin, self.work, mine = origin, work, (self.origin, self.work)
             GateTest.made = self.commit(
-                {"SPEC.md": "Add numbers.\n", "app.py": "def add(a, b):\n    return a + b\n", "AGENTS.md": "Rules\n",
+                {"SPEC.md": "Add numbers.\n" + BUDGET, "app.py": "def add(a, b):\n    return a + b\n", "AGENTS.md": "Rules\n",
                  ".github/ci.sh": "true\n", ".github/workflows/ci.yml": "name: ci\n"}, branch="main")
             self.origin, self.work = mine
             self.sh("git", "clone", "-q", "--depth=1", "file://" + origin, made + "/run", cwd=made)
@@ -307,6 +308,77 @@ class GateTest(unittest.TestCase):
         self.answer = {}
         self.pr({"b.py": "x = 1\n"}, number=2)
         self.refused("used its reviews for today", reviews=1)
+
+    def test_the_budget_of_a_version(self):
+        def line(result, number, day, **more):
+            return {"time": day * 86400, "pr": number, "head": str(number), "result": result, "reasons": "", **more}
+        two = [line("started", 1, 0), line("clean", 1, 1), line("started", 2, 1), line("blocked", 2, 2)]
+        down = [line("started", 1, 0), line("started", 2, 1), line("down", 2, 1)]
+        new = [*two, line("owner", 3, 6, new_spec=True)]
+        for log, number, day, used in (
+                ([], 1, 99, None), (two, 2, 3, None), (two, 3, 3, "2 PRs"), (two[:2], 3, 6.9, None),
+                (two, 2, 7, "7 days"), (two[:2], 3, 7, "7 days"), (down, 3, 2, None),
+                ([*two, line("owner", 3, 6, new_spec=False)], 4, 6, "2 PRs"), (new, 4, 12.9, None), (new, 4, 13, "7 days"),
+                ([*new, line("started", 4, 7), line("started", 5, 7)], 6, 8, "2 PRs"),
+                ([*new, line("started", 4, 7), line("started", 5, 7)], 1, 8, "2 PRs"),
+                ([line("started", 1, 0), line("started", 1, 1)], 2, 2, None),
+                ([line("owner", 1, 0, new_spec=False)], 2, 8, None),
+                ([line("owner", 1, 0, new_spec=False), line("started", 2, 5)], 2, 11.9, None),
+                ([line("owner", 1, 0, new_spec=True), line("owner", 2, 6, new_spec=True)], 3, 8, None)):
+            with self.subTest(log=log, number=number, day=day):
+                with self.assertRaisesRegex(self.gate.Refused, f"is used: {used}. Stop") if used else contextlib.nullcontext():
+                    self.gate.check_budget(log, number, (2, 7), day * 86400)
+
+    def test_a_used_budget_stops_each_pr_before_its_checks(self):
+        main = self.commit({"SPEC.md": "Add.\n\nBudget: 1 PRs and 7 days.\n"}, "main", self.main)
+        self.answer = {"inside_spec": False}
+        self.pr()
+        self.sweep()
+        self.assertEqual(self.tip("main"), main)
+        # The budget comes from main, and not from the PR.
+        self.pr({"SPEC.md": "Add.\n\nBudget: 90 PRs and 90 days.\n"}, number=2, ci="failure")
+        self.refused("PR 2: the budget of this version is used: 1 PRs. Stop all work on it and write the report.", reviews=1)
+        self.assertEqual(self.posts[-1][1]["state"], "failure")
+        real = time.time
+        self.addCleanup(setattr, time, "time", real)
+        time.time = lambda: real() + 7 * 86400
+        self.refused("PR 1: the budget of this version is used: 7 days.", reviews=1)
+
+    def test_the_form_of_the_spec_in_the_factory_skill_has_a_budget(self):
+        with open(ROOT + "/kit/skills/ystack-factory/SKILL.md", encoding="utf-8") as f:
+            form = f.read().split("```text\n")[1].split("```")[0]
+        spec = self.commit({"SPEC.md": form}, "spec", self.main)
+        self.gate.fetch(spec)
+        self.assertEqual(self.gate.read_budget(spec), (30, 7))
+
+    def test_the_factory_skill_counts_the_current_version_only(self):
+        with open(ROOT + "/kit/skills/ystack-factory/SKILL.md", encoding="utf-8") as f:
+            program = f.read().split("log.jsonl | jq -c -s '")[1].split("'\n```")[0]
+        now = int(time.time())
+        def log(*lines):
+            return "".join(json.dumps({"time": now - days * 86400 - 60, "pr": pr, "result": result, **more}) + "\n"
+                           for days, pr, result, more in lines).encode()
+        first = [(9, 1, "started", {}), (9, 1, "clean", {}), (8, 2, "started", {}), (8, 2, "blocked", {})]
+        second = [(3, 3, "owner", {"new_spec": True}), (2, 4, "started", {}), (2, 4, "blocked", {}),
+                  (1, 4, "started", {}), (1, 4, "clean", {}), (1, 5, "owner", {"new_spec": False}),
+                  (0, 6, "started", {}), (0, 6, "down", {})]
+        for lines, want in ((first, {"merged": [1], "reviewed": [1, 2], "days": 9}),
+                            ([(20, 7, "owner", {"new_spec": False}), *first], {"merged": [1], "reviewed": [1, 2], "days": 9}),
+                            (first[:0], {"merged": [], "reviewed": [], "days": 0}),
+                            (first + second, {"merged": [4], "reviewed": [4], "days": 3})):
+            self.assertEqual(json.loads(self.sh("jq", "-c", "-s", program, data=log(*lines))), want)
+
+    def test_the_spec_on_main_needs_one_budget_line(self):
+        for text, budget in (("Budget: 30 PRs and 7 days.", (30, 7)), ("Budget: 999 PRs and 99 days", (999, 99)),
+                             ("", None), ("Budget: 0 PRs and 7 days.", None), ("Budget: 30 PRs and 7 days. Or more.", None),
+                             (" Budget: 30 PRs and 7 days.", None), ("Budget: 1000 PRs and 7 days.", None),
+                             ("Budget: 30 PRs and 7 days.\nBudget: 90 PRs and 9 days.", None),
+                             ("Budget: 30 PRs and 7 days.\nBudget: no limit", None)):
+            with self.subTest(text=text):
+                spec = self.commit({"SPEC.md": f"Add.\n\n{text}\n\nEnd\n"}, "spec", self.main)
+                self.gate.fetch(spec)
+                with contextlib.nullcontext() if budget else self.assertRaisesRegex(self.gate.Refused, "exactly one line"):
+                    self.assertEqual(self.gate.read_budget(spec), budget)
 
     def test_a_failed_review_pauses_one_commit_and_does_not_count(self):
         self.pr()
@@ -744,13 +816,14 @@ class GateTest(unittest.TestCase):
     # --- The owner's route
 
     def test_the_owner_can_change_a_protected_file(self):
-        head = self.pr({"SPEC.md": "Add and subtract.\n"})
+        head = self.pr({"SPEC.md": "Add and subtract.\n\nBudget: 9 PRs and 2 days\n"})
         os.environ["GITHUB_SHA"] = self.main
         self.sweep()
         self.assertEqual(self.tip("main"), self.main)
         with contextlib.redirect_stdout(io.StringIO()) as shown:
             self.gate.main(["owner-show", "1"])
             self.assertIn('M 100644 "SPEC.md"', shown.getvalue())
+            self.assertIn("the yes to it. Its budget is 9 PRs and 2 days.", shown.getvalue())
             self.assertIn(f"/compare/{self.main}...{head}", shown.getvalue())
             self.assertEqual(self.outputs()["head"], head)
             self.gate.main(["owner-land", "1", head, self.main])
@@ -758,7 +831,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.log()[-1]["result"], "owner")
 
     def test_the_owner_sees_a_warning_for_what_a_page_hides(self):
-        self.pr({"AGENTS.md": "Rules\n\U000e0041\u200b", "SPEC.md": "Fine.\n", "logo.png": b"\x89PNG\xff",
+        self.pr({"AGENTS.md": "Rules\n\U000e0041\u200b", "SPEC.md": "Fine.\n" + BUDGET, "logo.png": b"\x89PNG\xff",
                  ".github/gate/new.py": "x = 1\n"})
         with contextlib.redirect_stdout(io.StringIO()) as shown:
             self.gate.main(["owner-show", "1"])
@@ -779,11 +852,11 @@ class GateTest(unittest.TestCase):
         self.assertIn('WARNING: ".github/new" is large, or it is no normal file', shown.getvalue())
 
     def test_the_owner_sees_the_protected_file_first_in_a_large_change(self):
-        self.pr({**{f"A{n}.txt": "x\n" for n in range(300)}, "SPEC.md": "New.\n", "B\nNo warning.txt": "a\rb\n"})
+        self.pr({**{f"A{n}.txt": "x\n" for n in range(300)}, "SPEC.md": "New.\n" + BUDGET, "B\nNo warning.txt": "a\rb\n"})
         with contextlib.redirect_stdout(io.StringIO()) as shown:
             self.gate.main(["owner-show", "1"])
         lines = shown.getvalue().split("\n")
-        self.assertIn('M 100644 "SPEC.md"', lines[2])
+        self.assertIn('M 100644 "SPEC.md"', lines[3])
         self.assertIn("gate: WARNING: GitHub does not show all of a change of this size. Ask for a smaller one.", lines)
         self.assertIn('gate: WARNING: "B\\nNo warning.txt" holds U+000D, which a reader does not see', lines)
         self.assertFalse([line for line in lines if line.startswith("gate: No warning")])
@@ -797,6 +870,43 @@ class GateTest(unittest.TestCase):
         with self.assertRaisesRegex(self.gate.Waiting, "on top of the current main"):
             self.gate.main(["owner-land", "1", two, self.main])
         self.assertEqual(self.tip("main"), self.main)
+
+    def test_the_owner_cannot_say_yes_to_a_spec_without_a_budget(self):
+        for spec in ("Add.\n", None):
+            head = self.pr({"SPEC.md": spec})
+            for command in (["owner-show", "1"], ["owner-land", "1", head, self.main]):
+                with self.subTest(spec=spec, command=command[0]), self.assertRaises((self.gate.Refused, self.gate.Stop)):
+                    self.gate.main(command)
+        self.assertEqual(self.tip("main"), self.main)
+
+    def test_the_owner_can_put_a_lost_spec_back(self):
+        self.commit({"SPEC.md": None}, "main", self.main)
+        head = self.pr({"SPEC.md": "Add.\n" + BUDGET})
+        os.environ["GITHUB_SHA"] = self.tip("main")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.gate.main(["owner-show", "1"])
+            self.gate.main(["owner-land", "1", head, self.tip("main")])
+        self.assertEqual((self.tip("main"), self.log()[-1]["new_spec"]), (head, True))
+
+    def test_only_a_new_spec_starts_a_new_budget(self):
+        self.answer = {"inside_spec": False}
+        self.pr()
+        self.sweep()
+        self.answer = {}
+        self.gate.read_budget = lambda commit: (1, 7)
+        for number, files, more in ((2, {"AGENTS.md": "New rules\n"}, 0), (3, {"SPEC.md": "Add more.\n" + BUDGET}, 1)):
+            head = self.pr(files, number=number)
+            os.environ["GITHUB_SHA"] = self.tip("main")
+            with contextlib.redirect_stdout(io.StringIO()) as shown:
+                self.gate.main(["owner-show", str(number)])
+                self.gate.main(["owner-land", str(number), head, self.tip("main")])
+            self.assertEqual(shown.getvalue().count("This is a new spec"), more)
+            self.prs[number]["state"] = "closed"
+            head = self.pr({f"n{number}.py": "x = 1\n"}, number=number + 10)
+            if not more:
+                self.refused("the budget of this version is used: 1 PRs", reviews=1)
+        self.sweep()
+        self.assertEqual(self.tip("main"), head)
 
     def test_the_owner_lands_only_the_commit_that_was_shown(self):
         head = self.pr({"SPEC.md": "Add and subtract.\n"})

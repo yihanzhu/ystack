@@ -1,7 +1,8 @@
 # ystack
 
 The owner's software factory: the owner says what they want, and it keeps building.
-The factory is not built yet. Today this repo holds three of its parts.
+The factory is not built yet: the template for a new codebase holds only the merge gate
+and CI. Today this repo holds these parts.
 
 - **The kit** is what the owner carries to every codebase: working preferences,
   how work is split between models, and development skills.
@@ -11,6 +12,9 @@ The factory is not built yet. Today this repo holds three of its parts.
 - **The merge gate** lets a change into a new codebase only when the checks pass and
   a reviewer that the gate itself starts finds no problem. No person clicks merge. The
   owner approves only changes to the spec, the rules, the gate or files that are not text.
+- **The factory skill** takes the owner's request to a version that the owner can try:
+  a one-page spec, one yes, the work, and a report. The spec holds a budget. The gate
+  counts it and stops the version when it is used.
 
 Read [`NORTH_STAR.md`](NORTH_STAR.md) for the purpose and rules, and
 [`ROADMAP.md`](ROADMAP.md) for the order of work. Agents read

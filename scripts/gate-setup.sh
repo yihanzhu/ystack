@@ -146,6 +146,11 @@ check_files() {
     dir=$(api "repos/$repo/contents/$file?ref=refs/heads/main" --jq .type || true)
     expect "main has $file" file "$dir"
   done
+  # The gate reads this line in the same way.
+  file=$(api "repos/$repo/contents/SPEC.md?ref=refs/heads/main" --jq '.content | gsub("\n"; "") | @base64d' |
+    grep '^Budget:' || true)
+  [[ ! $file =~ ^Budget:\ [1-9][0-9]{0,2}\ PRs\ and\ [1-9][0-9]?\ days\.?$ ]] || file=one
+  expect "SPEC.md has one line such as 'Budget: 30 PRs and 7 days.'" one "$file"
 }
 check_locks() {
   expect "only a deploy key writes main and gate-log" "$locked" "$(ruleset gate-locked)"
