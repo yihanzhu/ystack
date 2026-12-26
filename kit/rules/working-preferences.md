@@ -10,10 +10,13 @@
 - Explicit user requests beat skill guidelines, within higher rules and tool
   permissions. When a skill blocks or redirects the work, link the file, quote the line,
   and say whether the limit is explicit or inferred.
-- Write so the owner understands fast. Lead with the result. Follow these ASD-STE100
-  writing principles strictly: short sentences, one idea in each, active voice, common
-  words, one term for each concept. Use the same style in Chinese. No stock phrases or
-  repeated summaries.
+- Write replies to the owner so that one read is enough. Lead with the result. Use
+  everyday words, and let sentences run on where one point leads to the next, so the
+  reasoning is on the page. Explain a term the first time it appears. No stock phrases
+  or repeated summaries. Posts, docs and code follow their own guides.
+- Before you show a plan, outline or draft, check it against everything the owner has
+  asked for in this conversation that still stands, and say what it leaves out. When you
+  add a requirement of your own, say that it is yours.
 - Show a system, flow, comparison or plan first as a diagram or table. Offer one
   self-contained HTML page for a large result.
 - Validate in proportion to risk, and run the required checks. Avoid tests that merely
