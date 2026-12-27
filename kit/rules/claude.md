@@ -5,11 +5,11 @@ choices and project requirements win. Use Codex only as the Codex plugin section
 
 | Work | Model (alias) | Effort |
 | --- | --- | --- |
-| Coordination, architecture, diagnosis, independent review | Opus 5.5 (`opus`) | `high`; `xhigh` for critical safety or architecture decisions |
-| The hardest long-horizon problems, only when Opus 5.5 is not enough | Fable 5.2 (`fable`) | `high` |
-| Implementation under a clear plan | Sonnet 5.5 (`sonnet`) | `medium` |
-| Small, isolated edits with clear acceptance checks | Sonnet 5.5 (`sonnet`) | `low` |
-| Extraction, classification, structured log summaries | Haiku 5.5 (`haiku`) | `low` |
+| Coordination, architecture, diagnosis, independent review | Opus (`opus`) | `high`; `xhigh` for critical safety or architecture decisions |
+| The hardest long-horizon problems, only when Opus is not enough | Fable (`fable`) | `high` |
+| Implementation under a clear plan | Sonnet (`sonnet`) | `medium` |
+| Small, isolated edits with clear acceptance checks | Sonnet (`sonnet`) | `low` |
+| Extraction, classification, structured log summaries | Haiku (`haiku`) | `low` |
 
 - Choose model and effort before dispatch and set them explicitly. Keep the chosen
   coder model for revisions. Diagnose a failure; do not escalate automatically.
