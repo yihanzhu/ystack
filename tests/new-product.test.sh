@@ -87,6 +87,7 @@ echo '# Spec' > "$new/SPEC.md"
 commit 'Start'
 expect 'the first commit passes its checks' 0 'no program yet' checks
 mkdir "$new/web" && echo 'let x = 1' > "$new/web/app.js"
+git -C "$new" config status.showUntrackedFiles no
 expect 'a file that is not committed stops the checks' 2 'commit all files' checks
 commit 'A program without a test'
 expect 'a program in any language and folder needs a test' fails 'tests' checks

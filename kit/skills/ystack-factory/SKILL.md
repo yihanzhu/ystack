@@ -56,7 +56,7 @@ To make a new codebase:
 
 1. Run `YSTACK/scripts/new-product.sh FOLDER "NAME"`, and add `SPEC.md`.
 2. Fill in `AGENTS.md` and `README.md`. `AGENTS.md` holds what an agent must know and cannot see in the code, such as an agreement with another repository. After the yes, a change to `AGENTS.md`, or to a file in `.github`, waits for the next spec.
-3. For a language other than Python, change the code rule in `AGENTS.md` and the test command in `.github/ci.sh`. Try it: it must fail for a program without a test.
+3. For a language other than Python, change the code rule in `AGENTS.md` and the test command in `.github/ci.sh`. Try it in a copy of the folder: commit a program without a test there. `ci.sh` must fail because no test ran.
 4. Put all of it in one commit, and run `bash .github/ci.sh`. It checks only the last commit.
 
 The owner runs these two commands in their own terminal. An agent never does, because they need a login that can administer a repository:
@@ -66,7 +66,7 @@ gh repo create OWNER/REPOSITORY --public --source FOLDER --push
 YSTACK/scripts/gate-setup.sh OWNER/REPOSITORY
 ```
 
-Fill them in, and say what they do. The first one publishes the spec. The second one turns the merge gate on, and its header says what the owner needs for it. Then the owner adds the repository to the token of the agents' computer. "The agents' computer" in `YSTACK/README.md` says what that is.
+Fill them in, and say what they do. The first one publishes the spec. `gh auth status` must show the scope `workflow` for it. The second one turns the merge gate on, and its header says what the owner needs for it. Then the owner adds the repository to the token of the agents' computer. "The agents' computer" in `YSTACK/README.md` says what that is.
 
 Work on the version starts only after the yes: the merge gate is on, or the owner's run put the new spec on `main`. When the owner wants a change to the spec, change it and show it again. Words in the session do not replace the step.
 

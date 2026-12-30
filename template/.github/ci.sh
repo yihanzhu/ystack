@@ -2,7 +2,8 @@
 # The checks of each commit. Run it on your computer after the commit and before the push.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[ -z "$(git status --porcelain)" ] || { echo "ci: commit all files first, because CI sees only the commit." >&2; exit 2; }
+open=$(git status --porcelain --untracked-files=all)
+[ -z "$open" ] || { echo "ci: commit all files first, because CI sees only the commit." >&2; exit 2; }
 
 # 1. No secret and no private detail in the files, the message or the author. The list of
 # private terms is only on the owner's computer. CI gets a term that is in no file instead.
