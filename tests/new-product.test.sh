@@ -44,22 +44,21 @@ make=$scratch/ystack/scripts/new-product.sh
 new="$scratch/new product"
 
 expect 'makes a new product' 0 'SPEC.md is next' "$make" "$new" 'Two Words'
-git -C "$new" add -A
-git -C "$new" ls-files > "$scratch/out"
-if diff - "$scratch/out" << 'LIST'; then pass 'it holds exactly the files of a product'; else fail 'it holds exactly the files of a product'; fi
-.github/check-public.sh
-.github/ci.sh
-.github/gate/gate.py
-.github/gate/review.md
-.github/gate/review.schema.json
-.github/get-gitleaks.sh
-.github/workflows/ci.yml
-.github/workflows/gate.yml
-.github/workflows/owner.yml
-.gitignore
-AGENTS.md
-CLAUDE.md
-README.md
+(cd "$new" && find . -type f -not -path './.git/*' | LC_ALL=C sort) > "$scratch/files"
+if diff - "$scratch/files" > "$scratch/out" << 'LIST'; then pass 'it holds exactly the files of a product'; else fail 'it holds exactly the files of a product'; fi
+./.github/check-public.sh
+./.github/ci.sh
+./.github/gate/gate.py
+./.github/gate/review.md
+./.github/gate/review.schema.json
+./.github/get-gitleaks.sh
+./.github/workflows/ci.yml
+./.github/workflows/gate.yml
+./.github/workflows/owner.yml
+./.gitignore
+./AGENTS.md
+./CLAUDE.md
+./README.md
 LIST
 same=true
 for file in $(git -C "$root" ls-files template/.github); do
@@ -69,11 +68,13 @@ for file in check-public.sh get-gitleaks.sh; do
   cmp -s "$root/scripts/$file" "$new/.github/$file" && [ -x "$new/.github/$file" ] || same=false
 done
 if $same; then pass 'the gate and the checks are the ones of ystack'; else fail 'the gate and the checks are the ones of ystack'; fi
-if [ "$(sed -n 1p "$new/AGENTS.md" "$new/README.md" | sort -u)" = '# Two Words' ] && ! grep -rq PRODUCT "$new"/*.md; then
-  pass 'its files have its name'
-else
-  fail 'its files have its name'
-fi
+for file in AGENTS.md README.md; do
+  if [ "$(head -n 1 "$new/$file")" = '# Two Words' ] && ! grep -q PRODUCT "$new/$file"; then
+    pass "$file has its name"
+  else
+    fail "$file has its name"
+  fi
+done
 if [ "$(cat "$new/CLAUDE.md")" = '@AGENTS.md' ]; then pass 'Claude Code loads its rules'; else fail 'Claude Code loads its rules'; fi
 if [ "$(git -C "$new" symbolic-ref HEAD)" = refs/heads/main ]; then pass 'its branch is main'; else fail 'its branch is main'; fi
 
@@ -85,9 +86,12 @@ if [ -e "$scratch/x" ]; then fail 'a refused call makes no folder'; else pass 'a
 echo '# Spec' > "$new/SPEC.md"
 commit 'Start'
 expect 'the first commit passes its checks' 0 'no program yet' checks
-echo 'x = 1' > "$new/program.py"
+mkdir "$new/web" && echo 'let x = 1' > "$new/web/app.js"
+expect 'a file that is not committed stops the checks' 2 'commit all files' checks
 commit 'A program without a test'
-expect 'a program without a test fails' fails 'tests' checks
+expect 'a program in any language and folder needs a test' fails 'tests' checks
+git -C "$new" rm -rq web
+echo 'x = 1' > "$new/program.py"
 mkdir "$new/tests" && touch "$new/tests/__init__.py"
 commit 'An empty test folder'
 expect 'an empty test folder fails' fails 'NO TESTS RAN' checks
@@ -97,9 +101,16 @@ expect 'a program with a good test passes' 0 'all checks passed' checks
 echo 'x = 2' > "$new/program.py"
 commit 'A fault'
 expect 'a failed test fails' fails 'FAILED (failures=1)' checks
+echo 'x = 1  # blockedword' > "$new/program.py"
+commit 'A term in a file'
+expect 'a private term in a file fails' 1 'blocked' checks
 echo 'x = 1' > "$new/program.py"
-commit 'Names a blockedword'
+commit $'A term below\n\nNames a blockedword'
 expect 'a private term in the message fails' 1 'blocked' checks
+GIT_AUTHOR_NAME=blockedword commit 'A term in the author'
+expect 'a private term in the author fails' 1 'blocked' checks
+GIT_COMMITTER_NAME=blockedword commit 'A term in the committer'
+expect 'a private term in the committer fails' 1 'blocked' checks
 commit 'Correct again'
 expect 'the next commit passes' 0 'all checks passed' checks
 

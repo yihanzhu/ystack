@@ -60,8 +60,10 @@ the owner. The token names only the repositories of the factory. It writes conte
 requests, issues, workflow files and Actions, and it reads commit statuses. It has no
 access to administration, deployments, environments or secrets. In Claude Code's user
 settings on that computer, deny rules take away the browser, the connectors, and the tools
-that start cloud tasks or reach sessions on other computers. A new computer, or a token
-with other rights, needs the test under "Agent access" in `NORTH_STAR.md` first.
+that start cloud tasks or reach sessions on other computers. The owner's list of private
+terms is not there: its `~/.config/ystack/blocked-terms.txt` holds one made-up word. So a
+session that starts work there leaves private details out of what it sends. A new computer,
+or a token with other rights, needs the test under "Agent access" in `NORTH_STAR.md` first.
 
 ## Earlier work
 

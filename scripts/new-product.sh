@@ -16,7 +16,6 @@ folder=$1 name=$2
 ystack=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 
 mkdir -- "$folder" || stop "cannot make a new folder there."
-folder=$(cd -- "$folder" && pwd)
 git -C "$ystack" archive HEAD:template | tar -x -C "$folder"
 # The same scanner as in ystack. The template holds no second copy that could get old.
 git -C "$ystack" archive HEAD:scripts check-public.sh get-gitleaks.sh | tar -x -C "$folder/.github"

@@ -2,6 +2,7 @@
 # The checks of each commit. Run it on your computer after the commit and before the push.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+[ -z "$(git status --porcelain)" ] || { echo "ci: commit all files first, because CI sees only the commit." >&2; exit 2; }
 
 # 1. No secret and no private detail in the files, the message or the author. The list of
 # private terms is only on the owner's computer. CI gets a term that is in no file instead.
@@ -14,7 +15,7 @@ git log -1 --format='%an <%ae>%n%cn <%ce>%n%n%B' > "$message"
 bash .github/check-public.sh message "$message"
 
 # 2. The tests. In CI they have no network, so a test that needs one fails. A product in
-# another language needs another command here, before the owner turns the gate on.
+# another language changes the command here, and nothing above.
 program=$(git ls-files -- ':!.github' ':!*.md' ':!.gitignore')
 [ -n "$program" ] || { echo "ci: no program yet."; exit 0; }
 tests=(python3 -W error -m unittest discover -s tests -t . -v)

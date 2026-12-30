@@ -44,9 +44,11 @@ or a few small PRs. Each PR has one concern.
 
 - Confirm that every machine with the kit ran `kit/install.sh` after #846. Then
   the removal of the parked yshifu command can leave `kit/install.sh` and its tests.
-- Before a product that costs money, set the monthly spending limit and the accounts that
-  the factory may use. Product code is public: below the Enterprise plan, GitHub has no
-  owner approval for a run in a private repository, so the merge gate cannot work there.
+- Set the monthly spending limit and the accounts that the factory may use. `NORTH_STAR.md`
+  asks for both before the first product. Snow Watch started without them, because it costs
+  nothing. Until they are set, no product may cost money.
+- Keep product code public. Below the Enterprise plan, GitHub has no owner approval for a
+  run in a private repository, so the merge gate cannot work there.
 
 ## Not planned
 
