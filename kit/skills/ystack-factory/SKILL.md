@@ -49,12 +49,30 @@ Budget: 30 PRs and 7 days.
 
 Show the spec in this session, in the owner's language, together with the one step that is the yes:
 
-- **First version.** Put the spec on `main` of the new codebase, with the files of `YSTACK/template/` and a `.github/ci.sh` that runs the checks. The owner runs `YSTACK/scripts/gate-setup.sh`. Its header says how.
+- **First version.** Make the new codebase on the owner's computer, as the list below says. The owner then runs the two commands under it.
 - **Later version.** Open a PR that changes `SPEC.md`, and the protected files that this version needs, such as `.github/ci.sh` or `AGENTS.md`. Name those changes in the spec. When its CI passes, run `gh workflow run owner.yml --ref main -f pr=NUMBER`. The owner opens that run on GitHub and approves it. Until then the status `gate` on this PR fails, because only the owner's run can land it. Ignore that, also when it says that the budget is used.
 
-Work on the version starts after that step, and never before. When the owner wants a change to the spec, change it and show it again. Words in the session do not replace the step.
+To make a new codebase:
+
+1. Run `YSTACK/scripts/new-product.sh FOLDER "NAME"`, and add `SPEC.md`.
+2. Fill in `AGENTS.md` and `README.md`. `AGENTS.md` holds what an agent must know and cannot see in the code, such as an agreement with another repository. After the yes, a change to `AGENTS.md`, or to a file in `.github`, waits for the next spec.
+3. For a language other than Python, change the code rule in `AGENTS.md` and the test command in `.github/ci.sh`. Try it in a copy of the folder: commit a program without a test there. `ci.sh` must fail because no test ran. Some test tools pass when they find no test, such as `node --test`. Then let the command first check that a test file is there.
+4. Put all of it in one commit, and run `bash .github/ci.sh`. It checks only the last commit.
+
+The owner runs these two commands in their own terminal. An agent never does, because they need a login that can administer a repository:
+
+```bash
+gh repo create OWNER/REPOSITORY --public --source FOLDER --push
+YSTACK/scripts/gate-setup.sh OWNER/REPOSITORY
+```
+
+Fill them in, and say what they do. The first one publishes the spec. Over HTTPS it needs a login with the scope `workflow`, and `gh auth status` shows the scopes. The second one turns the merge gate on, and its header says what the owner needs for it. Then the owner adds the repository to the token of the agents' computer. "The agents' computer" in `YSTACK/README.md` says what that is.
+
+Work on the version starts only after the yes: the merge gate is on, or the owner's run put the new spec on `main`. When the owner wants a change to the spec, change it and show it again. Words in the session do not replace the step.
 
 ## 3. Do the work
+
+After the first yes, all work in the codebase runs on the agents' computer, also the PR with the spec of a later version. When the login of this session can administer the codebase, start a session there, and only read the codebase here. GitHub can list the workflow `ci.yml` as deleted after the setup. The first push brings it back.
 
 Each item is one PR with one commit on the current `main`. Keep one PR open at a time. Run the codebase's checks before each push. The gate starts when CI ends, reviews the PR and merges it. Read its answer in the status `gate` on the commit:
 

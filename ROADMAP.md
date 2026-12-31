@@ -20,26 +20,19 @@ or a few small PRs. Each PR has one concern.
 11. A second codebase: the kit needed six changes for the first two codebases
     (#867, #868, #871 to #874) and none for the third.
 12. New north star: the software factory.
+13. Merge gate: `template/.github` and `scripts/gate-setup.sh` (#896). With the token of the
+    agents' computer, a test could not change or bypass the gate, or forge a review result.
 14. Spec, stop rules and report: `kit/skills/ystack-factory`, and the merge gate counts
-    the budget of a version.
+    the budget of a version (#895, #897).
+15. New-project template: `template/` and `scripts/new-product.sh`. The first product is in
+    Python, so the template is too.
+16. First product: [Snow Watch](https://github.com/yihanzhu/snow-watch), version 1. After the
+    yes, it took 11 PRs and no decision of the owner. Codex and a second Claude agent
+    reviewed the finished version.
 
 ## Next
 
-ystack comes first: steps 13 to 15 finish its parts. Step 16 uses them. Steps 13 to 16
-fit in the limit of 10 PRs in `NORTH_STAR.md`.
-
-13. Merge gate: code that is already merged reads the checks and the reviewer's
-    result, and the forge merges. A test shows that the agents' access cannot change
-    or bypass the gate, or forge a review result. The merge section of
-    `kit/skills/ystack-layer-pass` says which rules hold in a factory codebase.
-15. New-project template: the checks and the merge gate are there from the first
-    commit. Before this step, the owner says what the first product is, because its
-    stack decides the template.
-16. Build the first version of that product with existing tools. This is the test of
-    the factory. The agents work in a session on the owner's computer. Try Codex for the
-    review of the finished version.
-17. Website copy for the new purpose, after the first version works. Until then the
-    site describes north star E.
+17. Website copy for the new purpose. Until then the site describes north star E.
 
 ## ystack merges
 
@@ -51,18 +44,16 @@ fit in the limit of 10 PRs in `NORTH_STAR.md`.
 
 - Confirm that every machine with the kit ran `kit/install.sh` after #846. Then
   the removal of the parked yshifu command can leave `kit/install.sh` and its tests.
-- Before step 15, set the monthly spending limit, the accounts that the factory may use,
-  and whether product code is public. The merge gate works only for public code: below
-  the Enterprise plan, GitHub has no owner approval for a run in a private repository.
-- To finish step 13, take the admin login off each computer where agents work, and give
-  agents a fine-grained GitHub token. It writes code, pull requests, issues, workflow
-  files and workflow runs. It has no access to administration, deployments, environments
-  or secrets. Then the test in step 13 runs with this token.
+- Set the monthly spending limit and the accounts that the factory may use. `NORTH_STAR.md`
+  asks for both before the first product. Snow Watch started without them, because it costs
+  nothing. Until they are set, no product may cost money.
+- Keep product code public. Below the Enterprise plan, GitHub has no owner approval for a
+  run in a private repository, so the merge gate cannot work there.
 
 ## Not planned
 
 - Adapters for other agent harnesses, Git forges or CI systems.
 - Portability, sandbox and execution-environment proofs.
 - Automating the layer pass.
-- A separate agent identity on GitHub (P2), unless the test in step 13 shows a need
-  for it. Text that agents write on GitHub shows as the owner's account.
+- A separate agent identity on GitHub (P2). Step 13 showed no need for it. Text that
+  agents write on GitHub shows as the owner's account.
